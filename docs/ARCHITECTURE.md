@@ -1,0 +1,113 @@
+# Architecture
+
+DataSteward is a single-page React application with no backend. All business logic lives in `src/core` as plain TypeScript functions with no React imports, so it is unit-tested directly and could be moved to a Node service or Web Worker unchanged. React components only display state and dispatch actions.
+
+## Overview
+
+```mermaid
+flowchart LR
+  F[CSV file] --> P[csv.ts<br/>parseCsv] --> M[mapping.ts<br/>headers → fields]
+  M --> S[(WorkbenchState<br/>records · original · dismissedPairs · audit)]
+
+  S --> V[rules.ts<br/>validateAll] --> Q[quality.ts<br/>report + scores]
+  S --> D[duplicates.ts<br/>block → score → group]
+
+  subgraph UI [React components]
+    O[Overview] --- I[Issues] --- DU[Duplicates + merge editor] --- A[Audit log] --- E[Export]
+  end
+
+  Q --> O
+  V --> I
+  D --> DU
+  DU -->|proposeMerge| MG[merge.ts<br/>survivorship]
+  O & I & DU -->|dispatch action| R[store.ts<br/>reducer]
+  R --> S
+  S --> X[exporters.ts<br/>clean CSV · audit CSV] --> E
+```
+
+## Data flow
+
+1. **Import** — `parseCsv` turns text into rows (RFC 4180: quoted commas, doubled quotes, line breaks inside quotes, CRLF/LF, Excel BOM; an unclosed quote is rejected rather than guessed). `rowsToRecords` maps headers to the 12 known fields using a synonym list and gives each row a stable ID (`R0001`…).
+2. **State** — `useReducer(reducer)` holds the current records, the untouched imported records (for the "since import" score), dismissed duplicate pairs and the audit log.
+3. **Derived data** — on every change `App` recomputes, with `useMemo`: issues (`validateAll`), the quality report, and duplicate groups. Nothing derived is stored, so it can never be out of date.
+4. **Actions** — `import`, `applyFixes`, `editField`, `merge`, `dismissPair`, `reset`. Each returns a new state and appends an audit entry with field-level before/after values. Actions that would change nothing return the same state object (no empty audit entries).
+5. **Export** — `recordsToCsv` and `auditToCsv` produce CSV with formula-injection protection; the browser downloads them via a Blob URL.
+
+## Components
+
+| Layer | File | Responsibility |
+|---|---|---|
+| Core | `csv.ts` | Parse/write CSV; prefix `= + - @` cells with `'` |
+| Core | `mapping.ts` | Header synonyms, unmapped/missing column report |
+| Core | `normalize.ts` | Names, email, NANP phone, Canadian postal code, province (codes, names, aliases), postal region ↔ province, unambiguous date parsing, age |
+| Core | `rules.ts` | 16 validation rules; `suggestedValue` only for formatting-only fixes; record score |
+| Core | `quality.ts` | Dataset report: average score, clean records, errors, issues by rule, completeness |
+| Core | `similarity.ts` | Jaro–Winkler, Soundex, nickname canonicalisation |
+| Core | `duplicates.ts` | Blocking keys, pair scoring with reasons, thresholds, union–find grouping |
+| Core | `merge.ts` | Survivorship proposal, survivor ID |
+| Core | `store.ts` | Reducer and audit log |
+| Core | `exporters.ts` | Clean-records and audit CSV |
+| Core | `demoData.ts` | Seeded generator of fictional inquiries with realistic defects and duplicates |
+| UI | `components/*` | One component per tab; `DuplicatesPanel` contains the `MergeEditor` |
+
+## Data model
+
+```ts
+type ContactRecord = { id: string } & Record<ContactField, string>; // 12 string fields
+
+interface Issue { recordId; field; rule; severity: 'error' | 'warning'; message; suggestedValue?: string }
+
+interface DuplicatePair { key: 'R0001|R0042'; a; b; score: number; level: 'likely' | 'possible'; reasons: string[] }
+interface DuplicateGroup { id; recordIds: string[]; pairs: DuplicatePair[]; level; bestScore }
+
+interface AuditEntry {
+  id: number; at: string /* ISO */; action: 'import' | 'auto-fix' | 'merge' | 'dismiss-duplicate' | 'edit';
+  recordIds: string[]; summary: string;
+  changes: { field; from; to; source }[];   // source = rule, reviewer, or "R0042 (most recently updated)"
+}
+```
+
+All fields are strings, as they are in a CSV export; values are interpreted by the rules, not converted on import, so the original text is never lost.
+
+## Duplicate detection
+
+| Stage | Detail |
+|---|---|
+| Blocking keys | `email`, `phone`, `soundex(last)+date of birth`, `soundex(last)+postal code`, `soundex(last)+first letter of canonical first name`. Blocks larger than 50 are skipped (shared office phone, `info@` email). On the 454-record demo this is ~460 comparisons instead of ~103,000. |
+| Name similarity | `0.4 × first + 0.6 × last` Jaro–Winkler; first name counts as identical when both map to the same formal name (Bob/Robert). Swapped first/last is detected when it scores ≥ 0.9 and clearly better. |
+| Score | Weighted over fields present in both records: name 0.35, email 0.30, phone 0.20, date of birth 0.15, postal 0.05. Email/phone mismatches count at half weight. |
+| Guards | Conflicting date of birth, overall name similarity < 0.75 or first-name similarity < 0.8 → score capped at 0.6 (below the 0.75 threshold). |
+| Levels | ≥ 0.90 likely, 0.75–0.89 possible. |
+| Grouping | Union–find over pairs; group level = best pair. Dismissed pairs are excluded before scoring. |
+
+## Survivorship (merge) rules
+
+For each field: ignore empty values; for email, phone and date of birth prefer valid values; if all remaining values agree keep it; otherwise take the value from the most recently updated record. The reviewer can override any field. The merged record keeps the **oldest** ID so links from other systems to the original ID still resolve; the other IDs and every changed field are in the audit log.
+
+## Key decisions
+
+| Decision | Why |
+|---|---|
+| Browser-only, no upload | Contact data is personal information. Processing locally avoids storing it anywhere, and the app deploys as static files. |
+| Domain logic framework-free | Business rules are tested without rendering; ~98 % statement coverage of `src/core`. The same code could run in a Node API or a Web Worker. |
+| Reducer for every change | One place where data changes, each change audited, easy to test and to add undo later. |
+| Derived data with `useMemo`, not stored | Issues, scores and duplicates can never disagree with the records. |
+| Only formatting is auto-fixed | `03/04/2001` could be March or April; a postal code from another province could be a typo in either field. Guessing silently corrupts data, so those wait for a person. |
+| Explainable scores | Every duplicate shows its reasons and every merge value shows its rule — a data steward must be able to justify a merge. |
+| Blocking + cap on block size | Keeps comparisons near-linear; avoids one shared value creating thousands of pairs. |
+| Keep the oldest ID on merge | External systems usually reference the first ID created. |
+| Deterministic demo data | A seeded generator gives identical screenshots and tests, and guarantees no real people. |
+
+## Testing
+
+| Suite | Environment | Covers |
+|---|---|---|
+| `src/core/__tests__` | Vitest (jsdom) | Parsing, mapping, normalisation, rules, scores, similarity, duplicates, survivorship, reducer + audit, exports, demo data |
+| `src/__tests__/App.test.tsx` | React Testing Library | End-to-end user flows with a fixed clock |
+
+## Possible next steps
+
+- Web Worker for files over ~10,000 rows.
+- Configurable rules and thresholds (per institution), saved as JSON.
+- Undo for the last action (the reducer already makes this straightforward).
+- Field-level confidence on merges and a "merge all likely groups" batch action with review.
