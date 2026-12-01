@@ -1,0 +1,120 @@
+import { describe, expect, it } from 'vitest';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import App from '../App';
+
+const NOW = () => new Date('2026-12-01T12:00:00Z');
+
+function csvFile(text: string, name = 'inquiries.csv') {
+  return new File([text], name, { type: 'text/csv' });
+}
+
+const SAMPLE = [
+  'First Name,Last Name,Email Address,Mobile,Birthdate,Province,Postal Code,Last Modified,Notes',
+  'Ava,MacDonald,ava.m@example.ca,(902) 555-0123,2003-05-14,NS,B2G 2W5,2026-01-01T00:00:00Z,x',
+  'AVA,MacDonlad,ava.m@example.ca,9025550123,2003-05-14,Nova Scotia,b2g2w5,2026-11-01T00:00:00Z,y',
+  'Liam,Okafor,liam at example.com,(506) 555-0101,2001-01-01,NB,E1C 4B2,2026-03-01T00:00:00Z,z',
+].join('\r\n');
+
+async function importSample() {
+  const user = userEvent.setup();
+  render(<App now={NOW} />);
+  await user.upload(screen.getByLabelText('Choose a CSV file'), csvFile(SAMPLE));
+  await screen.findByRole('navigation', { name: 'Sections' });
+  return user;
+}
+
+describe('App', () => {
+  it('starts on the import screen', () => {
+    render(<App now={NOW} />);
+    expect(screen.getByRole('heading', { name: 'Import a contact or applicant export' })).toBeInTheDocument();
+  });
+
+  it('imports a CSV, reports ignored columns and shows the quality overview', async () => {
+    await importSample();
+    expect(screen.getByText('Ignored columns: Notes')).toBeInTheDocument();
+    expect(screen.getByText('inquiries.csv')).toBeInTheDocument();
+    const records = screen.getByText('Records').parentElement!;
+    expect(within(records).getByText('3')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Apply 4 safe fixes/ })).toBeEnabled();
+  });
+
+  it('shows a clear error for a file it cannot read', async () => {
+    const user = userEvent.setup();
+    render(<App now={NOW} />);
+    await user.upload(screen.getByLabelText('Choose a CSV file'), csvFile('colour,size\nred,10'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/No name or email column/);
+  });
+
+  it('applies safe fixes, raises the score and logs the change', async () => {
+    const user = await importSample();
+    await user.click(screen.getByRole('button', { name: /Apply 4 safe fixes/ }));
+    expect(screen.getByRole('button', { name: /Apply 0 safe fixes/ })).toBeDisabled();
+    expect(screen.getByText(/since import/)).toHaveTextContent('+');
+
+    await user.click(screen.getByRole('button', { name: /Audit log/ }));
+    expect(screen.getByText('Applied 4 formatting fixes to 1 record')).toBeInTheDocument();
+  });
+
+  it('lets a reviewer edit a value that needs a person', async () => {
+    const user = await importSample();
+    await user.click(screen.getByRole('button', { name: /^Issues/ }));
+    await user.selectOptions(screen.getByLabelText(/Rule/), 'email-invalid');
+
+    const row = screen.getByRole('row', { name: /R0003/ });
+    expect(within(row).getByText('needs a person')).toBeInTheDocument();
+    await user.click(within(row).getByRole('button', { name: 'Edit' }));
+    const input = screen.getByLabelText('New Email for R0003');
+    await user.clear(input);
+    await user.type(input, 'liam@example.com');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(screen.getByText('Nothing to show for this filter.')).toBeInTheDocument();
+  });
+
+  it('merges a duplicate group into the oldest record', async () => {
+    const user = await importSample();
+    await user.click(screen.getByRole('button', { name: /^Duplicates/ }));
+
+    const editor = screen.getByRole('region', { name: 'Merge editor' });
+    expect(within(editor).getByText(/same email/)).toBeInTheDocument();
+    await user.click(within(editor).getByRole('button', { name: 'Merge into R0001' }));
+
+    expect(screen.getByRole('heading', { name: 'No duplicates found' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Export/ }));
+    expect(screen.getByRole('button', { name: /Cleaned records \(CSV, 2 rows\)/ })).toBeInTheDocument();
+  });
+
+  it('lets the reviewer pick which value survives', async () => {
+    const user = await importSample();
+    await user.click(screen.getByRole('button', { name: /^Duplicates/ }));
+    // The newest record's phone is proposed; switch to R0001's and back again.
+    await user.click(screen.getByLabelText('Use Phone from R0001'));
+    await user.click(screen.getByLabelText('Use Phone from R0002'));
+    await user.click(screen.getByRole('button', { name: 'Merge into R0001' }));
+    await user.click(screen.getByRole('button', { name: /Audit log/ }));
+    await user.click(screen.getByText(/field changes/));
+    expect(screen.getByRole('cell', { name: 'R0002 (reviewer choice)' })).toBeInTheDocument();
+  });
+
+  it('remembers "not the same person"', async () => {
+    const user = await importSample();
+    await user.click(screen.getByRole('button', { name: /^Duplicates/ }));
+    await user.click(screen.getByRole('button', { name: 'Not the same person' }));
+    expect(screen.getByRole('heading', { name: 'No duplicates found' })).toBeInTheDocument();
+  });
+
+  it('loads the fictional demo dataset', async () => {
+    const user = userEvent.setup();
+    render(<App now={NOW} />);
+    await user.click(screen.getByRole('button', { name: 'Load demo dataset' }));
+    expect(screen.getByText('demo-admissions-inquiries.csv')).toBeInTheDocument();
+    expect(Number(screen.getByRole('button', { name: /^Duplicates/ }).textContent?.replace(/\D/g, ''))).toBeGreaterThan(20);
+  });
+
+  it('starts over', async () => {
+    const user = await importSample();
+    await user.click(screen.getByRole('button', { name: 'Start over' }));
+    expect(screen.getByRole('heading', { name: 'Import a contact or applicant export' })).toBeInTheDocument();
+  });
+});

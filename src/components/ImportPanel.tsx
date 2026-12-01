@@ -1,0 +1,113 @@
+import { useRef, useState } from 'react';
+import { demoCsvHeaders, demoRows, generateDemoRecords, parseCsv, rowsToRecords, toCsv, type ContactRecord } from '../core';
+import { downloadText } from '../download';
+
+interface Props {
+  onImport: (fileName: string, records: ContactRecord[], notes: string[]) => void;
+}
+
+const MAX_BYTES = 5 * 1024 * 1024;
+
+export function ImportPanel({ onImport }: Props) {
+  const [error, setError] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const readFile = async (file: File) => {
+    setError('');
+    if (file.size > MAX_BYTES) {
+      setError('The file is larger than 5 MB. Split it into smaller files.');
+      return;
+    }
+    try {
+      const result = rowsToRecords(parseCsv(await file.text()));
+      if (result.records.length === 0) throw new Error('The file has headers but no data rows.');
+      const notes: string[] = [];
+      if (result.unmappedHeaders.length) notes.push(`Ignored columns: ${result.unmappedHeaders.join(', ')}`);
+      onImport(file.name, result.records, notes);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'The file could not be read.');
+    }
+  };
+
+  const loadDemo = () => onImport('demo-admissions-inquiries.csv', generateDemoRecords(), []);
+
+  const downloadSample = () => {
+    const records = generateDemoRecords();
+    downloadText(toCsv(demoCsvHeaders(), demoRows(records)), 'sample-admissions-inquiries.csv');
+  };
+
+  return (
+    <section className="import">
+      <div className="panel import-main">
+        <h2>Import a contact or applicant export</h2>
+        <p className="muted">
+          Upload a CSV exported from a CRM, student information system or spreadsheet. Columns such as
+          “First Name”, “Email Address”, “Mobile” or “Postal Code” are recognised automatically.
+          The file is processed in your browser and is never uploaded to a server.
+        </p>
+
+        <label
+          className="dropzone"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            const file = e.dataTransfer.files[0];
+            if (file) void readFile(file);
+          }}
+        >
+          <input
+            ref={inputRef}
+            type="file"
+            accept=".csv,text/csv"
+            aria-label="Choose a CSV file"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void readFile(file);
+              e.target.value = '';
+            }}
+          />
+          <strong>Drop a CSV file here</strong>
+          <span>or click to choose one (max 5 MB)</span>
+        </label>
+
+        {error && (
+          <p className="alert alert-error" role="alert">
+            {error}
+          </p>
+        )}
+
+        <div className="import-actions">
+          <button type="button" className="btn btn-primary" onClick={loadDemo}>
+            Load demo dataset
+          </button>
+          <button type="button" className="btn" onClick={downloadSample}>
+            Download sample CSV
+          </button>
+        </div>
+        <p className="small muted">The demo is fictional admissions-inquiry data: ~450 records with typical formatting errors and duplicates.</p>
+      </div>
+
+      <aside className="panel import-steps">
+        <h3>What DataSteward does</h3>
+        <ol>
+          <li>
+            <strong>Checks quality</strong>
+            <span>Required fields, email, North American phone, Canadian postal code vs. province, ambiguous dates.</span>
+          </li>
+          <li>
+            <strong>Fixes formatting safely</strong>
+            <span>Only changes that cannot alter meaning are automatic. Everything else waits for a person.</span>
+          </li>
+          <li>
+            <strong>Finds duplicates</strong>
+            <span>Fuzzy name matching with nicknames, typos and swapped names, plus email, phone and birth date.</span>
+          </li>
+          <li>
+            <strong>Merges with an audit trail</strong>
+            <span>Every fix, merge and edit is logged and exportable with the cleaned file.</span>
+          </li>
+        </ol>
+      </aside>
+    </section>
+  );
+}
