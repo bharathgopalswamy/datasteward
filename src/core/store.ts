@@ -14,14 +14,30 @@ export interface WorkbenchState {
   original: ContactRecord[];
   dismissedPairs: string[];
   audit: AuditEntry[];
+  /** Snapshots taken before each undoable change, newest last. */
+  undoStack: UndoStep[];
 }
+
+/**
+ * What the data looked like just before audit entry `entryId` was written.
+ * Records are immutable, so a snapshot is an array of references, not a deep copy.
+ */
+export interface UndoStep {
+  entryId: number;
+  records: ContactRecord[];
+  dismissedPairs: string[];
+}
+
+/** How many steps can be undone. Older snapshots are dropped first. */
+export const UNDO_LIMIT = 50;
 
 export type Action =
   | { type: 'import'; fileName: string; records: ContactRecord[]; at: string }
   | { type: 'applyFixes'; issues: Issue[]; at: string }
   | { type: 'merge'; recordIds: string[]; choices: FieldChoice[]; at: string }
-  | { type: 'dismissPair'; a: string; b: string; at: string }
+  | { type: 'dismissPairs'; pairs: { a: string; b: string }[]; at: string }
   | { type: 'editField'; recordId: string; field: (typeof CONTACT_FIELDS)[number]; value: string; at: string }
+  | { type: 'undo'; at: string }
   | { type: 'reset' };
 
 export const initialState: WorkbenchState = {
@@ -30,11 +46,31 @@ export const initialState: WorkbenchState = {
   original: [],
   dismissedPairs: [],
   audit: [],
+  undoStack: [],
 };
 
 const nextId = (audit: AuditEntry[]) => (audit.length ? audit[audit.length - 1].id + 1 : 1);
 
+/** The last undo step, or undefined when there is nothing to undo. Used to label the Undo button. */
+export function lastUndoable(state: WorkbenchState): AuditEntry | undefined {
+  const step = state.undoStack.at(-1);
+  return step && state.audit.find((e) => e.id === step.entryId);
+}
+
+const UNDOABLE = new Set<Action['type']>(['applyFixes', 'merge', 'dismissPairs', 'editField']);
+
+/**
+ * Public reducer: applies the action, and for every change that went through
+ * (the state object changed) remembers how the data looked before it.
+ */
 export function reducer(state: WorkbenchState, action: Action): WorkbenchState {
+  const next = apply(state, action);
+  if (next === state || !UNDOABLE.has(action.type)) return next;
+  const step: UndoStep = { entryId: next.audit.at(-1)!.id, records: state.records, dismissedPairs: state.dismissedPairs };
+  return { ...next, undoStack: [...state.undoStack, step].slice(-UNDO_LIMIT) };
+}
+
+function apply(state: WorkbenchState, action: Action): WorkbenchState {
   switch (action.type) {
     case 'import':
       return {
@@ -42,6 +78,7 @@ export function reducer(state: WorkbenchState, action: Action): WorkbenchState {
         records: action.records,
         original: action.records,
         dismissedPairs: [],
+        undoStack: [],
         audit: [
           {
             id: 1,
@@ -121,20 +158,24 @@ export function reducer(state: WorkbenchState, action: Action): WorkbenchState {
       };
     }
 
-    case 'dismissPair': {
-      const key = pairKey(action.a, action.b);
-      if (state.dismissedPairs.includes(key)) return state;
+    case 'dismissPairs': {
+      const keys = [...new Set(action.pairs.map((p) => pairKey(p.a, p.b)))].filter((k) => !state.dismissedPairs.includes(k));
+      if (!keys.length) return state;
+      const recordIds = [...new Set(keys.flatMap((k) => k.split('|')))];
       return {
         ...state,
-        dismissedPairs: [...state.dismissedPairs, key],
+        dismissedPairs: [...state.dismissedPairs, ...keys],
         audit: [
           ...state.audit,
           {
             id: nextId(state.audit),
             at: action.at,
             action: 'dismiss-duplicate',
-            recordIds: [action.a, action.b],
-            summary: `Marked ${action.a} and ${action.b} as different people`,
+            recordIds,
+            summary:
+              keys.length === 1
+                ? `Marked ${recordIds[0]} and ${recordIds[1]} as different people`
+                : `Marked ${keys.length} pairs among ${recordIds.join(', ')} as different people`,
             changes: [],
           },
         ],
@@ -156,6 +197,34 @@ export function reducer(state: WorkbenchState, action: Action): WorkbenchState {
             recordIds: [action.recordId],
             summary: `Edited ${action.field} on ${action.recordId}`,
             changes: [{ field: action.field, from: record[action.field], to: action.value, source: 'reviewer' }],
+          },
+        ],
+      };
+    }
+
+    case 'undo': {
+      const step = state.undoStack.at(-1);
+      const undone = step && state.audit.find((e) => e.id === step.entryId);
+      if (!step || !undone) return state;
+
+      const currentIds = new Set(state.records.map((r) => r.id));
+      const restored = step.records.filter((r) => !currentIds.has(r.id)).map((r) => r.id);
+      return {
+        ...state,
+        records: step.records,
+        dismissedPairs: step.dismissedPairs,
+        undoStack: state.undoStack.slice(0, -1),
+        audit: [
+          ...state.audit,
+          {
+            id: nextId(state.audit),
+            at: action.at,
+            action: 'undo',
+            recordIds: undone.recordIds,
+            summary: `Undid #${undone.id} (${undone.summary})${restored.length ? `; restored ${restored.join(', ')}` : ''}`,
+            // The reverse of each original change, so the audit CSV shows values going back.
+            changes: undone.changes.map((c) => ({ ...c, from: c.to, to: c.from, source: `undo of #${undone.id}` })),
+            undoes: undone.id,
           },
         ],
       };

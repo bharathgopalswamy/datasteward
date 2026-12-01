@@ -7,7 +7,7 @@ DataSteward is a single-page React application with no backend. All business log
 ```mermaid
 flowchart LR
   F[CSV file] --> P[csv.ts<br/>parseCsv] --> M[mapping.ts<br/>headers → fields]
-  M --> S[(WorkbenchState<br/>records · original · dismissedPairs · audit)]
+  M --> S[(WorkbenchState<br/>records · original · dismissedPairs · audit · undoStack)]
 
   S --> V[rules.ts<br/>validateAll] --> Q[quality.ts<br/>report + scores]
   S --> D[duplicates.ts<br/>block → score → group]
@@ -21,6 +21,7 @@ flowchart LR
   D --> DU
   DU -->|proposeMerge| MG[merge.ts<br/>survivorship]
   O & I & DU -->|dispatch action| R[store.ts<br/>reducer]
+  H[Header: Undo / Ctrl+Z] -->|undo| R
   R --> S
   S --> X[exporters.ts<br/>clean CSV · audit CSV] --> E
 ```
@@ -28,10 +29,11 @@ flowchart LR
 ## Data flow
 
 1. **Import** — `parseCsv` turns text into rows (RFC 4180: quoted commas, doubled quotes, line breaks inside quotes, CRLF/LF, Excel BOM; an unclosed quote is rejected rather than guessed). `rowsToRecords` maps headers to the 12 known fields using a synonym list and gives each row a stable ID (`R0001`…).
-2. **State** — `useReducer(reducer)` holds the current records, the untouched imported records (for the "since import" score), dismissed duplicate pairs and the audit log.
+2. **State** — `useReducer(reducer)` holds the current records, the untouched imported records (for the "since import" score), dismissed duplicate pairs, the audit log and the undo stack.
 3. **Derived data** — on every change `App` recomputes, with `useMemo`: issues (`validateAll`), the quality report, and duplicate groups. Nothing derived is stored, so it can never be out of date.
-4. **Actions** — `import`, `applyFixes`, `editField`, `merge`, `dismissPair`, `reset`. Each returns a new state and appends an audit entry with field-level before/after values. Actions that would change nothing return the same state object (no empty audit entries).
-5. **Export** — `recordsToCsv` and `auditToCsv` produce CSV with formula-injection protection; the browser downloads them via a Blob URL.
+4. **Actions** — `import`, `applyFixes`, `editField`, `merge`, `dismissPairs`, `undo`, `reset`. Each returns a new state and appends an audit entry with field-level before/after values. Actions that would change nothing return the same state object (no empty audit entries and no undo step). "Not the same person" on a group is one `dismissPairs` action, so it is one audit entry and one undo step.
+5. **Undo** — the exported `reducer` wraps the internal `apply` function. When an undoable action (`applyFixes`, `editField`, `merge`, `dismissPairs`) actually changes state, it pushes an `UndoStep` — the `records` and `dismissedPairs` *before* the change plus the ID of the audit entry it produced. `undo` pops the newest step, restores those two values and **appends** an `undo` audit entry (`undoes: <id>`, reversed field changes, restored record IDs). The audit log is never edited; the Audit panel derives "Undone by #N" from the `undoes` links. At most 50 steps are kept; `import` and `reset` clear the stack.
+6. **Export** — `recordsToCsv` and `auditToCsv` produce CSV with formula-injection protection; the browser downloads them via a Blob URL.
 
 ## Components
 
@@ -61,10 +63,13 @@ interface DuplicatePair { key: 'R0001|R0042'; a; b; score: number; level: 'likel
 interface DuplicateGroup { id; recordIds: string[]; pairs: DuplicatePair[]; level; bestScore }
 
 interface AuditEntry {
-  id: number; at: string /* ISO */; action: 'import' | 'auto-fix' | 'merge' | 'dismiss-duplicate' | 'edit';
+  id: number; at: string /* ISO */; action: 'import' | 'auto-fix' | 'merge' | 'dismiss-duplicate' | 'edit' | 'undo';
   recordIds: string[]; summary: string;
-  changes: { field; from; to; source }[];   // source = rule, reviewer, or "R0042 (most recently updated)"
+  changes: { field; from; to; source }[];   // source = rule, reviewer, "R0042 (most recently updated)" or "undo of #3"
+  undoes?: number;                           // only on 'undo' entries
 }
+
+interface UndoStep { entryId: number; records: ContactRecord[]; dismissedPairs: string[] } // state before entry #entryId
 ```
 
 All fields are strings, as they are in a CSV export; values are interpreted by the rules, not converted on import, so the original text is never lost.
@@ -90,7 +95,10 @@ For each field: ignore empty values; for email, phone and date of birth prefer v
 |---|---|
 | Browser-only, no upload | Contact data is personal information. Processing locally avoids storing it anywhere, and the app deploys as static files. |
 | Domain logic framework-free | Business rules are tested without rendering; ~98 % statement coverage of `src/core`. The same code could run in a Node API or a Web Worker. |
-| Reducer for every change | One place where data changes, each change audited, easy to test and to add undo later. |
+| Reducer for every change | One place where data changes, each change audited, easy to test; undo is a wrapper around it rather than logic spread across components. |
+| Undo by snapshot, not by replaying inverse operations | Records are immutable, so a snapshot is an array of references (cheap). Inverting a merge by hand would mean rebuilding deleted records; restoring the previous array cannot get it wrong. |
+| Undo appends to the audit log | An audit trail that can be rewritten is not an audit trail. The undo entry says what was reversed and when. |
+| Ctrl+Z ignored inside form fields | While typing, people expect the browser's text undo, not a data undo. |
 | Derived data with `useMemo`, not stored | Issues, scores and duplicates can never disagree with the records. |
 | Only formatting is auto-fixed | `03/04/2001` could be March or April; a postal code from another province could be a typo in either field. Guessing silently corrupts data, so those wait for a person. |
 | Explainable scores | Every duplicate shows its reasons and every merge value shows its rule — a data steward must be able to justify a merge. |
@@ -109,5 +117,5 @@ For each field: ignore empty values; for email, phone and date of birth prefer v
 
 - Web Worker for files over ~10,000 rows.
 - Configurable rules and thresholds (per institution), saved as JSON.
-- Undo for the last action (the reducer already makes this straightforward).
+- Redo (currently an undo is final; the change can be made again by hand).
 - Field-level confidence on merges and a "merge all likely groups" batch action with review.

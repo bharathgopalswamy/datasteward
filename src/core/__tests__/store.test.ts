@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { proposeMerge } from '../merge';
 import { auditToCsv, recordsToCsv } from '../exporters';
-import { initialState, reducer, type WorkbenchState } from '../store';
+import { initialState, lastUndoable, reducer, UNDO_LIMIT, type WorkbenchState } from '../store';
 import { validateAll } from '../rules';
 import { makeRecord, REFERENCE_DATE } from './fixtures';
 
@@ -65,9 +65,18 @@ describe('reducer', () => {
   });
 
   it('dismissing a pair is remembered once and audited', () => {
-    const once = reducer(imported(), { type: 'dismissPair', a: 'R2', b: 'R1', at: AT });
+    const once = reducer(imported(), { type: 'dismissPairs', pairs: [{ a: 'R2', b: 'R1' }], at: AT });
     expect(once.dismissedPairs).toEqual(['R1|R2']);
-    expect(reducer(once, { type: 'dismissPair', a: 'R1', b: 'R2', at: AT })).toBe(once);
+    expect(once.audit.at(-1)).toMatchObject({ action: 'dismiss-duplicate', recordIds: ['R1', 'R2'], summary: 'Marked R1 and R2 as different people' });
+    expect(reducer(once, { type: 'dismissPairs', pairs: [{ a: 'R1', b: 'R2' }], at: AT })).toBe(once);
+  });
+
+  it('dismissing a whole group writes one audit entry', () => {
+    const state = imported([makeRecord({ id: 'R1' }), makeRecord({ id: 'R2' }), makeRecord({ id: 'R3' })]);
+    const next = reducer(state, { type: 'dismissPairs', pairs: [{ a: 'R1', b: 'R2' }, { a: 'R2', b: 'R3' }, { a: 'R2', b: 'R1' }], at: AT });
+    expect(next.dismissedPairs).toEqual(['R1|R2', 'R2|R3']);
+    expect(next.audit).toHaveLength(2);
+    expect(next.audit[1].summary).toBe('Marked 2 pairs among R1, R2, R3 as different people');
   });
 
   it('editField updates one value and logs it; no-op edits are ignored', () => {
@@ -76,6 +85,82 @@ describe('reducer', () => {
     expect(next.records[0].city).toBe('Halifax');
     expect(next.audit.at(-1)!.changes).toEqual([{ field: 'city', from: 'Antigonish', to: 'Halifax', source: 'reviewer' }]);
     expect(reducer(next, { type: 'editField', recordId: 'R1', field: 'city', value: 'Halifax', at: AT })).toBe(next);
+  });
+});
+
+describe('undo', () => {
+  const fix = (state: WorkbenchState) => reducer(state, { type: 'applyFixes', issues: validateAll(state.records, REFERENCE_DATE), at: AT });
+
+  it('has nothing to undo right after import', () => {
+    const state = imported();
+    expect(lastUndoable(state)).toBeUndefined();
+    expect(reducer(state, { type: 'undo', at: AT })).toBe(state);
+  });
+
+  it('reverses safe fixes and logs the reverse changes without editing history', () => {
+    const before = imported();
+    const fixed = fix(before);
+    expect(lastUndoable(fixed)).toMatchObject({ id: 2, action: 'auto-fix' });
+
+    const undone = reducer(fixed, { type: 'undo', at: AT });
+    expect(undone.records).toBe(before.records);
+    expect(undone.audit.slice(0, 2)).toEqual(fixed.audit); // earlier entries untouched
+    expect(undone.audit[2]).toMatchObject({
+      id: 3,
+      action: 'undo',
+      undoes: 2,
+      summary: 'Undid #2 (Applied 1 formatting fix to 1 record)',
+      changes: [{ field: 'phone', from: '(902) 555-0123', to: '9025550123', source: 'undo of #2' }],
+    });
+    expect(lastUndoable(undone)).toBeUndefined();
+  });
+
+  it('brings merged records back', () => {
+    const before = imported();
+    const merged = reducer(before, { type: 'merge', recordIds: ['R1', 'R2'], choices: proposeMerge(before.records), at: AT });
+    const undone = reducer(merged, { type: 'undo', at: AT });
+    expect(undone.records.map((r) => r.id)).toEqual(['R1', 'R2']);
+    expect(undone.records[0].program).toBe('Computer Science');
+    expect(undone.audit.at(-1)!.summary).toBe('Undid #2 (Merged R2 into R1); restored R2');
+  });
+
+  it('reverses a "not the same person" decision', () => {
+    const dismissed = reducer(imported(), { type: 'dismissPairs', pairs: [{ a: 'R1', b: 'R2' }], at: AT });
+    expect(reducer(dismissed, { type: 'undo', at: AT }).dismissedPairs).toEqual([]);
+  });
+
+  it('undoes several steps newest first', () => {
+    const fixed = fix(imported());
+    const edited = reducer(fixed, { type: 'editField', recordId: 'R1', field: 'city', value: 'Halifax', at: AT });
+    const once = reducer(edited, { type: 'undo', at: AT });
+    expect(once.records[0].city).toBe('Antigonish');
+    expect(once.records[1].phone).toBe('(902) 555-0123'); // fix still applied
+    expect(lastUndoable(once)).toMatchObject({ id: 2 });
+
+    const twice = reducer(once, { type: 'undo', at: AT });
+    expect(twice.records[1].phone).toBe('9025550123');
+    expect(twice.audit.map((e) => e.undoes)).toEqual([undefined, undefined, undefined, 3, 2]);
+  });
+
+  it('does not record a step for actions that changed nothing', () => {
+    const state = imported();
+    const same = reducer(state, { type: 'editField', recordId: 'R1', field: 'city', value: 'Antigonish', at: AT });
+    expect(same.undoStack).toHaveLength(0);
+  });
+
+  it(`keeps at most ${UNDO_LIMIT} steps`, () => {
+    let state = imported();
+    for (let i = 0; i < UNDO_LIMIT + 5; i++) {
+      state = reducer(state, { type: 'editField', recordId: 'R1', field: 'city', value: `City ${i}`, at: AT });
+    }
+    expect(state.undoStack).toHaveLength(UNDO_LIMIT);
+    expect(state.undoStack[0].entryId).toBe(7); // entries 2–6 can no longer be undone
+  });
+
+  it('a new import or reset clears the history', () => {
+    const fixed = fix(imported());
+    expect(reducer(fixed, { type: 'import', fileName: 'b.csv', records: [makeRecord()], at: AT }).undoStack).toEqual([]);
+    expect(reducer(fixed, { type: 'reset' }).undoStack).toEqual([]);
   });
 });
 
@@ -92,5 +177,13 @@ describe('exporters', () => {
     expect(lines[0]).toBe('Entry,Time,Action,Records,Summary,Field,From,To,Source');
     expect(lines).toHaveLength(3);
     expect(lines[2]).toContain('auto-fix');
+  });
+
+  it('exports undo entries as their own rows', () => {
+    const fixed = reducer(imported(), { type: 'applyFixes', issues: validateAll(imported().records, REFERENCE_DATE), at: AT });
+    const lines = auditToCsv(reducer(fixed, { type: 'undo', at: AT }).audit).trim().split('\r\n');
+    expect(lines).toHaveLength(4);
+    expect(lines[3]).toContain(',undo,');
+    expect(lines[3]).toContain('undo of #2');
   });
 });

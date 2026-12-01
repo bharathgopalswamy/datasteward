@@ -104,6 +104,40 @@ describe('App', () => {
     expect(screen.getByRole('heading', { name: 'No duplicates found' })).toBeInTheDocument();
   });
 
+  it('undoes safe fixes from the header button and marks the entry as undone', async () => {
+    const user = await importSample();
+    expect(screen.getByRole('button', { name: 'Undo (nothing to undo)' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: /Apply 4 safe fixes/ }));
+    await user.click(screen.getByRole('button', { name: 'Undo: Applied 4 formatting fixes to 1 record' }));
+    expect(screen.getByRole('button', { name: /Apply 4 safe fixes/ })).toBeEnabled();
+
+    await user.click(screen.getByRole('button', { name: /Audit log/ }));
+    expect(screen.getByText('Undid #2 (Applied 4 formatting fixes to 1 record)')).toBeInTheDocument();
+    expect(screen.getByText('Undone by #3')).toBeInTheDocument();
+  });
+
+  it('undoes a merge with Ctrl+Z', async () => {
+    const user = await importSample();
+    await user.click(screen.getByRole('button', { name: /^Duplicates/ }));
+    await user.click(screen.getByRole('button', { name: 'Merge into R0001' }));
+    expect(screen.getByRole('heading', { name: 'No duplicates found' })).toBeInTheDocument();
+
+    await user.keyboard('{Control>}z{/Control}');
+    expect(screen.getByRole('region', { name: 'Merge editor' })).toBeInTheDocument();
+  });
+
+  it('leaves Ctrl+Z to the browser while typing in a field', async () => {
+    const user = await importSample();
+    await user.click(screen.getByRole('button', { name: /Apply 4 safe fixes/ }));
+    await user.click(screen.getByRole('button', { name: /^Issues/ }));
+    await user.selectOptions(screen.getByLabelText(/Rule/), 'email-invalid');
+    await user.click(within(screen.getByRole('row', { name: /R0003/ })).getByRole('button', { name: 'Edit' }));
+    await user.type(screen.getByLabelText('New Email for R0003'), '{Control>}z{/Control}');
+
+    expect(screen.getByRole('button', { name: /^Undo: Applied 4/ })).toBeEnabled();
+  });
+
   it('loads the fictional demo dataset', async () => {
     const user = userEvent.setup();
     render(<App now={NOW} />);

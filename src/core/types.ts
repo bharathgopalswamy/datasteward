@@ -56,8 +56,10 @@ export interface FieldChange {
 export interface AuditEntry {
   id: number;
   at: string;
-  action: 'import' | 'auto-fix' | 'merge' | 'dismiss-duplicate' | 'edit';
+  action: 'import' | 'auto-fix' | 'merge' | 'dismiss-duplicate' | 'edit' | 'undo';
   recordIds: string[];
   summary: string;
   changes: FieldChange[];
+  /** Set on 'undo' entries: the entry that was reversed. The log itself is never edited. */
+  undoes?: number;
 }

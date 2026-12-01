@@ -44,7 +44,7 @@ p { margin: 0 0 12px; }
   display: grid; place-items: center; width: 38px; height: 38px; border-radius: 8px;
   background: var(--accent); color: #fff; font-weight: 700; font-size: 0.9rem;
 }
-.file { display: flex; align-items: center; gap: 12px; }
+.file { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 
 .main { flex: 1; width: min(1240px, 100% - 32px); margin: 24px auto; }
 .footer { padding: 18px; text-align: center; color: var(--muted); font-size: 0.8rem; }
@@ -74,6 +74,7 @@ p { margin: 0 0 12px; }
   display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 700;
   background: var(--info-soft); color: var(--muted); text-transform: capitalize; white-space: nowrap;
 }
+.badge-plain { text-transform: none; }
 .badge-error { background: var(--error-soft); color: var(--error); }
 .badge-warning, .badge-possible { background: var(--warning-soft); color: var(--warning); }
 .badge-likely { background: var(--accent-soft); color: var(--accent); }
@@ -152,6 +153,7 @@ p { margin: 0 0 12px; }
 .audit { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 10px; }
 .audit li { padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
 .audit-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.audit li.undone > .audit-head strong { color: var(--muted); text-decoration: line-through; }
 .audit-head time { margin-left: auto; color: var(--muted); font-size: 0.8rem; }
 .audit details { margin-top: 8px; }
 .audit summary { cursor: pointer; color: var(--accent); font-weight: 600; font-size: 0.9rem; }
