@@ -1,0 +1,60 @@
+import { isValidEmail, normalizeEmail, normalizePhone, parseDate } from './normalize';
+import { CONTACT_FIELDS, type ContactField, type ContactRecord } from './types';
+
+export interface FieldChoice {
+  field: ContactField;
+  value: string;
+  fromRecordId: string;
+  /** Why this value was proposed, shown to the reviewer. */
+  rule: 'only value' | 'all agree' | 'most recently updated' | 'only valid value' | 'reviewer choice';
+}
+
+const timestamp = (r: ContactRecord) => {
+  const parsed = Date.parse(r.updatedAt);
+  return Number.isNaN(parsed) ? 0 : parsed;
+};
+
+const isUsable: Partial<Record<ContactField, (v: string) => boolean>> = {
+  email: (v) => isValidEmail(normalizeEmail(v)),
+  phone: (v) => normalizePhone(v) !== null,
+  dateOfBirth: (v) => parseDate(v).kind === 'iso',
+};
+
+/**
+ * Survivorship rules — which value the merged record keeps for each field:
+ * 1. ignore empty values (and, for email/phone/date of birth, invalid ones when a valid one exists);
+ * 2. if all remaining values agree, keep it;
+ * 3. otherwise take the value from the most recently updated record.
+ * The reviewer can override any field before merging.
+ */
+export function proposeMerge(records: ContactRecord[]): FieldChoice[] {
+  if (records.length < 2) throw new Error('A merge needs at least two records.');
+  const newestFirst = [...records].sort((a, b) => timestamp(b) - timestamp(a) || a.id.localeCompare(b.id));
+
+  return CONTACT_FIELDS.map((field): FieldChoice => {
+    const filled = newestFirst.filter((r) => r[field].trim() !== '');
+    if (filled.length === 0) return { field, value: '', fromRecordId: newestFirst[0].id, rule: 'all agree' };
+
+    const check = isUsable[field];
+    const valid = check ? filled.filter((r) => check(r[field])) : filled;
+    const pool = valid.length ? valid : filled;
+    const distinct = new Set(pool.map((r) => r[field].trim().toLowerCase()));
+
+    let rule: FieldChoice['rule'];
+    if (filled.length === 1) rule = 'only value';
+    else if (valid.length === 1 && filled.length > 1) rule = 'only valid value';
+    else if (distinct.size === 1) rule = 'all agree';
+    else rule = 'most recently updated';
+
+    return { field, value: pool[0][field], fromRecordId: pool[0].id, rule };
+  });
+}
+
+/** The record that keeps its ID after a merge: the oldest (first imported) one. */
+export const survivorId = (ids: string[]) => [...ids].sort()[0];
+
+export function buildMergedRecord(ids: string[], choices: FieldChoice[]): ContactRecord {
+  const merged = { id: survivorId(ids) } as ContactRecord;
+  for (const choice of choices) merged[choice.field] = choice.value;
+  return merged;
+}
