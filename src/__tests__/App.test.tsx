@@ -151,4 +151,56 @@ describe('App', () => {
     await user.click(screen.getByRole('button', { name: 'Start over' }));
     expect(screen.getByRole('heading', { name: 'Import a contact or applicant export' })).toBeInTheDocument();
   });
+
+  const issueCount = () => Number(screen.getByRole('button', { name: /^Issues/ }).textContent?.replace(/\D/g, ''));
+
+  it('previews and applies a rule change, logs it and can undo it', async () => {
+    const user = await importSample();
+    const before = issueCount();
+    await user.click(screen.getByRole('button', { name: 'Change rules' }));
+
+    await user.click(screen.getByRole('checkbox', { name: 'Run rule: Email address is not valid' }));
+    const previewBox = screen.getByRole('region', { name: 'Preview' });
+    expect(within(previewBox).getByRole('heading', { name: '1 unsaved change' })).toBeInTheDocument();
+    expect(previewBox).toHaveTextContent(`Issues: ${before} → ${before - 1}`);
+    expect(issueCount()).toBe(before); // nothing changes until applied
+
+    await user.click(screen.getByRole('button', { name: 'Apply changes' }));
+    expect(issueCount()).toBe(before - 1);
+    expect(screen.getByRole('heading', { name: 'No unsaved changes' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Audit log/ }));
+    expect(screen.getByText('Changed rule profile "Default" (1 setting)')).toBeInTheDocument();
+    expect(screen.getByText('Rule: email-invalid')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Undo: Changed rule profile/ }));
+    expect(issueCount()).toBe(before);
+  });
+
+  it('blocks settings that do not make sense', async () => {
+    const user = await importSample();
+    await user.click(screen.getByRole('button', { name: /^Rules/ }));
+    const likely = screen.getByLabelText('"Likely" at or above');
+    await user.clear(likely);
+    await user.type(likely, '0.6');
+    expect(screen.getByRole('alert')).toHaveTextContent('"Likely" threshold cannot be lower than "possible".');
+    expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
+  });
+
+  it('imports a profile file for review, and explains why a bad one is rejected', async () => {
+    const user = await importSample();
+    await user.click(screen.getByRole('button', { name: /^Rules/ }));
+    const input = screen.getByLabelText('Import profile (JSON)');
+
+    await user.upload(input, new File(['{"likelyThreshold":"high"}'], 'bad.json', { type: 'application/json' }));
+    expect(await screen.findByText('bad.json was not loaded:')).toBeInTheDocument();
+    expect(screen.getByText('"likelyThreshold" must be a number.')).toBeInTheDocument();
+
+    const team = JSON.stringify({ version: 1, name: 'Admissions NS', requiredFields: ['firstName', 'lastName', 'email', 'phone'] });
+    await user.upload(input, new File([team], 'team.json', { type: 'application/json' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Loaded "Admissions NS" from team.json');
+    expect(screen.getByLabelText('Profile name')).toHaveValue('Admissions NS');
+    expect(screen.getByRole('heading', { name: '2 unsaved changes' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Apply changes' })).toBeEnabled();
+  });
 });

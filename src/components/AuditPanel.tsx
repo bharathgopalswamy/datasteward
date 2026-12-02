@@ -6,6 +6,7 @@ const LABELS: Record<AuditEntry['action'], string> = {
   merge: 'Merge',
   'dismiss-duplicate': 'Not a duplicate',
   edit: 'Manual edit',
+  profile: 'Rule profile',
   undo: 'Undo',
 };
 
@@ -45,6 +46,29 @@ export function AuditPanel({ audit }: { audit: AuditEntry[] }) {
                         <td className="mono">{c.from || '—'}</td>
                         <td className="mono">{c.to || '—'}</td>
                         <td className="muted">{c.source}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </details>
+            )}
+            {entry.settings && entry.settings.length > 0 && (
+              <details>
+                <summary>{entry.settings.length} setting changes</summary>
+                <table className="table small">
+                  <thead>
+                    <tr>
+                      <th scope="col">Setting</th>
+                      <th scope="col">From</th>
+                      <th scope="col">To</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {entry.settings.map((c) => (
+                      <tr key={c.setting}>
+                        <td>{c.setting}</td>
+                        <td className="mono">{c.from}</td>
+                        <td className="mono">{c.to}</td>
                       </tr>
                     ))}
                   </tbody>

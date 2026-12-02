@@ -6,6 +6,7 @@ import {
   initialState,
   lastUndoable,
   reducer,
+  serializeProfile,
   validateAll,
   type ContactField,
   type ContactRecord,
@@ -18,8 +19,9 @@ import { ExportPanel } from './components/ExportPanel';
 import { ImportPanel } from './components/ImportPanel';
 import { IssuesPanel } from './components/IssuesPanel';
 import { OverviewPanel } from './components/OverviewPanel';
+import { RulesPanel } from './components/RulesPanel';
 
-type Tab = 'overview' | 'issues' | 'duplicates' | 'audit' | 'export';
+type Tab = 'overview' | 'issues' | 'duplicates' | 'rules' | 'audit' | 'export';
 
 interface Props {
   /** Injected so tests (and screenshots) get the same results every day. */
@@ -33,14 +35,19 @@ export default function App({ now = () => new Date() }: Props) {
   const [notes, setNotes] = useState<string[]>([]);
   const [referenceDate] = useState(now);
 
-  const issues = useMemo(() => validateAll(state.records, referenceDate), [state.records, referenceDate]);
+  const { profile } = state;
+  const issues = useMemo(() => validateAll(state.records, referenceDate, profile), [state.records, referenceDate, profile]);
   const report = useMemo(() => buildQualityReport(state.records, issues), [state.records, issues]);
+  // The import-time score is recalculated with the current profile, so "since import" compares like with like.
   const initialScore = useMemo(
-    () => buildQualityReport(state.original, validateAll(state.original, referenceDate)).averageScore,
-    [state.original, referenceDate]
+    () => buildQualityReport(state.original, validateAll(state.original, referenceDate, profile)).averageScore,
+    [state.original, referenceDate, profile]
   );
   const dismissed = useMemo(() => new Set(state.dismissedPairs), [state.dismissedPairs]);
-  const groups = useMemo(() => groupPairs(findDuplicatePairs(state.records, dismissed)), [state.records, dismissed]);
+  const groups = useMemo(
+    () => groupPairs(findDuplicatePairs(state.records, dismissed, profile)),
+    [state.records, dismissed, profile]
+  );
 
   const at = () => now().toISOString();
   const hasData = state.records.length > 0 || state.audit.length > 0;
@@ -72,6 +79,7 @@ export default function App({ now = () => new Date() }: Props) {
     { id: 'overview', label: 'Overview' },
     { id: 'issues', label: 'Issues', count: issues.length },
     { id: 'duplicates', label: 'Duplicates', count: groups.length },
+    { id: 'rules', label: 'Rules' },
     { id: 'audit', label: 'Audit log', count: state.audit.length },
     { id: 'export', label: 'Export' },
   ];
@@ -135,6 +143,7 @@ export default function App({ now = () => new Date() }: Props) {
                 initialScore={initialScore}
                 duplicateGroups={groups.length}
                 likelyGroups={groups.filter((g) => g.level === 'likely').length}
+                profileName={profile.name}
                 onApplyFixes={() => dispatch({ type: 'applyFixes', issues, at: at() })}
                 onOpen={(next, nextRule) => { setTab(next); if (nextRule) setRule(nextRule); }}
               />
@@ -154,6 +163,17 @@ export default function App({ now = () => new Date() }: Props) {
                 groups={groups}
                 onMerge={(recordIds: string[], choices: FieldChoice[]) => dispatch({ type: 'merge', recordIds, choices, at: at() })}
                 onDismiss={(group: DuplicateGroup) => dispatch({ type: 'dismissPairs', pairs: group.pairs.map((p) => ({ a: p.a, b: p.b })), at: at() })}
+              />
+            )}
+            {tab === 'rules' && (
+              <RulesPanel
+                // Remount when the applied profile changes (apply, undo), so the editor shows what is in effect.
+                key={serializeProfile(profile)}
+                profile={profile}
+                records={state.records}
+                dismissed={dismissed}
+                referenceDate={referenceDate}
+                onApply={(next) => dispatch({ type: 'setProfile', profile: next, at: at() })}
               />
             )}
             {tab === 'audit' && <AuditPanel audit={state.audit} />}

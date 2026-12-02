@@ -1,5 +1,6 @@
 import { pairKey } from './duplicates';
 import { buildMergedRecord, survivorId, type FieldChoice } from './merge';
+import { DEFAULT_PROFILE, diffProfiles, type RuleProfile } from './profile';
 import { CONTACT_FIELDS, type AuditEntry, type ContactRecord, type FieldChange, type Issue } from './types';
 
 /**
@@ -16,6 +17,8 @@ export interface WorkbenchState {
   audit: AuditEntry[];
   /** Snapshots taken before each undoable change, newest last. */
   undoStack: UndoStep[];
+  /** Which rules run and how strict matching is. Kept across imports: it is configuration, not data. */
+  profile: RuleProfile;
 }
 
 /**
@@ -26,6 +29,7 @@ export interface UndoStep {
   entryId: number;
   records: ContactRecord[];
   dismissedPairs: string[];
+  profile: RuleProfile;
 }
 
 /** How many steps can be undone. Older snapshots are dropped first. */
@@ -37,6 +41,7 @@ export type Action =
   | { type: 'merge'; recordIds: string[]; choices: FieldChoice[]; at: string }
   | { type: 'dismissPairs'; pairs: { a: string; b: string }[]; at: string }
   | { type: 'editField'; recordId: string; field: (typeof CONTACT_FIELDS)[number]; value: string; at: string }
+  | { type: 'setProfile'; profile: RuleProfile; at: string }
   | { type: 'undo'; at: string }
   | { type: 'reset' };
 
@@ -47,6 +52,7 @@ export const initialState: WorkbenchState = {
   dismissedPairs: [],
   audit: [],
   undoStack: [],
+  profile: DEFAULT_PROFILE,
 };
 
 const nextId = (audit: AuditEntry[]) => (audit.length ? audit[audit.length - 1].id + 1 : 1);
@@ -57,7 +63,7 @@ export function lastUndoable(state: WorkbenchState): AuditEntry | undefined {
   return step && state.audit.find((e) => e.id === step.entryId);
 }
 
-const UNDOABLE = new Set<Action['type']>(['applyFixes', 'merge', 'dismissPairs', 'editField']);
+const UNDOABLE = new Set<Action['type']>(['applyFixes', 'merge', 'dismissPairs', 'editField', 'setProfile']);
 
 /**
  * Public reducer: applies the action, and for every change that went through
@@ -66,7 +72,12 @@ const UNDOABLE = new Set<Action['type']>(['applyFixes', 'merge', 'dismissPairs',
 export function reducer(state: WorkbenchState, action: Action): WorkbenchState {
   const next = apply(state, action);
   if (next === state || !UNDOABLE.has(action.type)) return next;
-  const step: UndoStep = { entryId: next.audit.at(-1)!.id, records: state.records, dismissedPairs: state.dismissedPairs };
+  const step: UndoStep = {
+    entryId: next.audit.at(-1)!.id,
+    records: state.records,
+    dismissedPairs: state.dismissedPairs,
+    profile: state.profile,
+  };
   return { ...next, undoStack: [...state.undoStack, step].slice(-UNDO_LIMIT) };
 }
 
@@ -79,13 +90,14 @@ function apply(state: WorkbenchState, action: Action): WorkbenchState {
         original: action.records,
         dismissedPairs: [],
         undoStack: [],
+        profile: state.profile,
         audit: [
           {
             id: 1,
             at: action.at,
             action: 'import',
             recordIds: [],
-            summary: `Imported ${action.records.length} records from ${action.fileName}`,
+            summary: `Imported ${action.records.length} records from ${action.fileName} (rule profile: ${state.profile.name})`,
             changes: [],
           },
         ],
@@ -202,6 +214,27 @@ function apply(state: WorkbenchState, action: Action): WorkbenchState {
       };
     }
 
+    case 'setProfile': {
+      const settings = diffProfiles(state.profile, action.profile);
+      if (!settings.length) return state;
+      return {
+        ...state,
+        profile: action.profile,
+        audit: [
+          ...state.audit,
+          {
+            id: nextId(state.audit),
+            at: action.at,
+            action: 'profile',
+            recordIds: [],
+            summary: `Changed rule profile "${action.profile.name}" (${settings.length} setting${settings.length === 1 ? '' : 's'})`,
+            changes: [],
+            settings,
+          },
+        ],
+      };
+    }
+
     case 'undo': {
       const step = state.undoStack.at(-1);
       const undone = step && state.audit.find((e) => e.id === step.entryId);
@@ -213,6 +246,7 @@ function apply(state: WorkbenchState, action: Action): WorkbenchState {
         ...state,
         records: step.records,
         dismissedPairs: step.dismissedPairs,
+        profile: step.profile,
         undoStack: state.undoStack.slice(0, -1),
         audit: [
           ...state.audit,
@@ -225,12 +259,14 @@ function apply(state: WorkbenchState, action: Action): WorkbenchState {
             // The reverse of each original change, so the audit CSV shows values going back.
             changes: undone.changes.map((c) => ({ ...c, from: c.to, to: c.from, source: `undo of #${undone.id}` })),
             undoes: undone.id,
+            ...(undone.settings && { settings: undone.settings.map((c) => ({ ...c, from: c.to, to: c.from })) }),
           },
         ],
       };
     }
 
     case 'reset':
-      return initialState;
+      // "Start over" clears the data; the team's rule profile stays.
+      return { ...initialState, profile: state.profile };
   }
 }

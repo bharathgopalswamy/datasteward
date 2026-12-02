@@ -72,10 +72,18 @@ const NICKNAMES: Record<string, string> = {
   ben: 'benjamin',
 };
 
-export const canonicalFirstName = (value: string) => {
+/**
+ * Formal first name for matching ("Bob" → "robert"). `extra` holds a team's
+ * own nicknames from the rule profile; they are checked first, so a team can
+ * also override a built-in mapping.
+ */
+export const canonicalFirstName = (value: string, extra: Readonly<Record<string, string>> = {}) => {
   const key = nameKey(value);
-  return NICKNAMES[key] ?? key;
+  return extra[key] ?? NICKNAMES[key] ?? key;
 };
+
+/** The built-in nickname list, read-only (shown in the rule editor). */
+export const BUILT_IN_NICKNAMES: Readonly<Record<string, string>> = NICKNAMES;
 
 /** Soundex code ("Robert" → "R163"): groups names that sound alike. Used for blocking. */
 export function soundex(value: string): string {
