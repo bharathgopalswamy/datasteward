@@ -12,7 +12,10 @@ export function recordsToCsv(records: ContactRecord[]): string {
 export function auditToCsv(audit: AuditEntry[]): string {
   const rows: unknown[][] = [];
   for (const entry of audit) {
-    if (!entry.changes.length) {
+    for (const c of entry.settings ?? []) {
+      rows.push([entry.id, entry.at, entry.action, '', entry.summary, c.setting, c.from, c.to, 'rule profile']);
+    }
+    if (!entry.changes.length && !entry.settings?.length) {
       rows.push([entry.id, entry.at, entry.action, entry.recordIds.join('; '), entry.summary, '', '', '', '']);
     }
     for (const c of entry.changes) {

@@ -53,13 +53,22 @@ export interface FieldChange {
   source: string;
 }
 
+/** One rule-profile setting that changed (audit log of a 'profile' entry). */
+export interface SettingChange {
+  setting: string;
+  from: string;
+  to: string;
+}
+
 export interface AuditEntry {
   id: number;
   at: string;
-  action: 'import' | 'auto-fix' | 'merge' | 'dismiss-duplicate' | 'edit' | 'undo';
+  action: 'import' | 'auto-fix' | 'merge' | 'dismiss-duplicate' | 'edit' | 'profile' | 'undo';
   recordIds: string[];
   summary: string;
   changes: FieldChange[];
   /** Set on 'undo' entries: the entry that was reversed. The log itself is never edited. */
   undoes?: number;
+  /** Set on 'profile' entries (and undos of them): each rule-profile setting that changed. */
+  settings?: SettingChange[];
 }

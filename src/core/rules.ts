@@ -10,13 +10,14 @@ import {
   parseDate,
   postalMatchesProvince,
 } from './normalize';
+import { DEFAULT_PROFILE, type RuleId, type RuleProfile } from './profile';
 import type { ContactField, ContactRecord, Issue } from './types';
 
-/** Fields every record must have to be usable for outreach. */
-export const REQUIRED_FIELDS: ContactField[] = ['firstName', 'lastName', 'email'];
+/** Fields every record must have to be usable for outreach (the default profile's list). */
+export const REQUIRED_FIELDS: readonly ContactField[] = DEFAULT_PROFILE.requiredFields;
 
 /** Human-readable description of each rule, shown in the dashboard. */
-export const RULES: Record<string, string> = {
+export const RULES: Readonly<Record<string, string>> = {
   required: 'Required field is empty',
   'email-invalid': 'Email address is not valid',
   'email-format': 'Email has capitals or spaces',
@@ -33,78 +34,80 @@ export const RULES: Record<string, string> = {
   'dob-implausible': 'Date of birth is in the future or implausible',
   'name-format': 'Name has extra spaces or is in all capitals / lower case',
   whitespace: 'Value has extra spaces',
-};
+} satisfies Record<RuleId, string>;
 
 const TRIM_ONLY_FIELDS: ContactField[] = ['city', 'program', 'intakeTerm', 'source'];
-const MIN_AGE = 14;
-const MAX_AGE = 100;
 
 /**
- * Checks one record. Issues with a `suggestedValue` are safe to fix
- * automatically (formatting only); the rest need a person.
+ * Checks one record against a rule profile. Issues with a `suggestedValue`
+ * are safe to fix automatically (formatting only); the rest need a person.
+ * Disabled rules are skipped and each rule takes its severity from the profile.
  */
-export function validateRecord(record: ContactRecord, referenceDate: Date): Issue[] {
+export function validateRecord(record: ContactRecord, referenceDate: Date, profile: RuleProfile = DEFAULT_PROFILE): Issue[] {
   const issues: Issue[] = [];
-  const add = (field: ContactField, rule: string, severity: Issue['severity'], suggestedValue?: string) =>
-    issues.push({ recordId: record.id, field, rule, severity, message: RULES[rule], suggestedValue });
+  // Severity comes from the profile (defaults in DEFAULT_SEVERITY), not from the check itself.
+  const add = (field: ContactField, rule: RuleId, suggestedValue?: string) => {
+    const setting = profile.rules[rule];
+    if (setting.enabled) issues.push({ recordId: record.id, field, rule, severity: setting.severity, message: RULES[rule], suggestedValue });
+  };
 
-  for (const field of REQUIRED_FIELDS) {
-    if (!record[field].trim()) add(field, 'required', 'error');
+  for (const field of profile.requiredFields) {
+    if (!record[field].trim()) add(field, 'required');
   }
 
   for (const field of ['firstName', 'lastName'] as const) {
     const value = record[field];
-    if (value.trim() && normalizeName(value) !== value) add(field, 'name-format', 'warning', normalizeName(value));
+    if (value.trim() && normalizeName(value) !== value) add(field, 'name-format', normalizeName(value));
   }
 
   if (record.email.trim()) {
     const email = normalizeEmail(record.email);
-    if (!isValidEmail(email)) add('email', 'email-invalid', 'error');
-    else if (email !== record.email) add('email', 'email-format', 'warning', email);
+    if (!isValidEmail(email)) add('email', 'email-invalid');
+    else if (email !== record.email) add('email', 'email-format', email);
   }
 
   if (record.phone.trim()) {
     const phone = normalizePhone(record.phone);
-    if (phone === null) add('phone', 'phone-invalid', 'error');
-    else if (phone !== record.phone) add('phone', 'phone-format', 'warning', phone);
+    if (phone === null) add('phone', 'phone-invalid');
+    else if (phone !== record.phone) add('phone', 'phone-format', phone);
   }
 
   const province = record.province.trim() ? normalizeProvince(record.province) : null;
   if (record.province.trim()) {
-    if (province === null) add('province', 'province-unknown', 'error');
-    else if (province !== record.province) add('province', 'province-format', 'warning', province);
+    if (province === null) add('province', 'province-unknown');
+    else if (province !== record.province) add('province', 'province-format', province);
   }
 
   if (record.postalCode.trim()) {
     const postal = normalizePostalCode(record.postalCode);
-    if (postal === null) add('postalCode', 'postal-invalid', 'error');
+    if (postal === null) add('postalCode', 'postal-invalid');
     else {
-      if (postal !== record.postalCode) add('postalCode', 'postal-format', 'warning', postal);
-      if (province && !postalMatchesProvince(postal, province)) add('postalCode', 'postal-province-mismatch', 'warning');
+      if (postal !== record.postalCode) add('postalCode', 'postal-format', postal);
+      if (province && !postalMatchesProvince(postal, province)) add('postalCode', 'postal-province-mismatch');
     }
   }
 
   if (record.dateOfBirth.trim()) {
     const parsed = parseDate(record.dateOfBirth);
-    if (parsed.kind === 'invalid') add('dateOfBirth', 'dob-invalid', 'error');
-    else if (parsed.kind === 'ambiguous') add('dateOfBirth', 'dob-ambiguous', 'warning');
+    if (parsed.kind === 'invalid') add('dateOfBirth', 'dob-invalid');
+    else if (parsed.kind === 'ambiguous') add('dateOfBirth', 'dob-ambiguous');
     else {
       const age = ageOn(parsed.value, referenceDate);
-      if (age < MIN_AGE || age > MAX_AGE) add('dateOfBirth', 'dob-implausible', 'error');
-      else if (parsed.value !== record.dateOfBirth) add('dateOfBirth', 'dob-format', 'warning', parsed.value);
+      if (age < profile.minAge || age > profile.maxAge) add('dateOfBirth', 'dob-implausible');
+      else if (parsed.value !== record.dateOfBirth) add('dateOfBirth', 'dob-format', parsed.value);
     }
   }
 
   for (const field of TRIM_ONLY_FIELDS) {
     const value = record[field];
-    if (collapseSpaces(value) !== value) add(field, 'whitespace', 'warning', collapseSpaces(value));
+    if (collapseSpaces(value) !== value) add(field, 'whitespace', collapseSpaces(value));
   }
 
   return issues;
 }
 
-export function validateAll(records: ContactRecord[], referenceDate: Date): Issue[] {
-  return records.flatMap((r) => validateRecord(r, referenceDate));
+export function validateAll(records: ContactRecord[], referenceDate: Date, profile: RuleProfile = DEFAULT_PROFILE): Issue[] {
+  return records.flatMap((r) => validateRecord(r, referenceDate, profile));
 }
 
 /**

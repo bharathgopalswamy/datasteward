@@ -4,6 +4,49 @@ What changed, why, and what to understand about it. Each entry ends with intervi
 
 ---
 
+## 2026-12-02 — v0.2: configurable rule profile (JSON import/export)
+
+### What changed
+
+| Area | What | Files |
+|---|---|---|
+| Rule profile | New `RuleProfile` type: on/off and severity for all 16 rules, required fields, age range, "likely"/"possible" thresholds, extra nicknames. `DEFAULT_PROFILE` reproduces v0.1 behaviour exactly. `parseProfile` validates untrusted JSON (types, unknown rules/fields, likely ≥ possible, min age < max age, letters-only nicknames) and fills missing keys with defaults; `serializeProfile` writes stable, readable JSON; `diffProfiles` lists changed settings in plain words | `core/profile.ts` |
+| Validation | `validateRecord/validateAll` take a profile: disabled rules are skipped, severity comes from the profile, required fields and age range too. Checks no longer hard-code severities | `core/rules.ts` |
+| Matching | `findDuplicatePairs` takes thresholds and nicknames; team nicknames are checked before the built-in list | `core/duplicates.ts`, `core/similarity.ts` |
+| Reducer | `profile` in state; `setProfile` action writes a `profile` audit entry with one line per changed setting; undoable (snapshot now includes the profile); kept across import and "Start over"; the import entry names the profile in effect | `core/store.ts`, `core/types.ts` |
+| UI | New **Rules** tab: edit a draft, live preview of issue/duplicate counts (overall and per rule), Apply/Discard, invalid settings block Apply with reasons, import/export JSON, load defaults. Overview shows the active profile with a "Change rules" link. Audit panel shows setting changes | `components/RulesPanel.tsx`, `App.tsx`, `components/OverviewPanel.tsx`, `components/AuditPanel.tsx`, `index.css` |
+| Export | Audit CSV has one row per changed setting | `core/exporters.ts` |
+| Tests | +24 (113 total): profile rules/severity/required/age, thresholds and nicknames in matching, JSON parse/round-trip/rejections, diff, reducer apply/no-op/undo/kept on import, audit CSV, three UI flows | `core/__tests__/profile.test.ts`, `core/__tests__/store.test.ts`, `__tests__/App.test.tsx` |
+| Docs | README (feature, file format, screenshots 09–10), ARCHITECTURE (flow, data model, decisions) | `README.md`, `docs/` |
+
+### Key concepts
+
+**Configuration as data.** The rules a team agrees on (is a missing phone an error? is 0.85 "likely"?) are policy, not code. Putting them in a JSON file means they can be reviewed, emailed and versioned, and someone else's file can be loaded without running anything from it.
+
+**Validate input at the boundary.** An imported profile is untrusted, like a CSV. `parseProfile` starts from the defaults, copies only known keys with the right types, then runs the same `profileErrors` check the editor uses — so a file and the form can never disagree about what is valid. If anything is wrong, nothing is applied and every reason is shown.
+
+**Backward compatibility.** Every new parameter defaults to `DEFAULT_PROFILE`, so all 89 earlier tests passed unchanged before any new test was written. A `version` field lets a future format change migrate old files instead of misreading them.
+
+**Draft → preview → apply.** The editor never touches real state while you type. It runs the same pure functions on the draft to show "Issues: 236 → 225". Apply is one reducer action: one audit entry, one undo step.
+
+**Why severity moved out of the checks.** Before, each check wrote `'error'` or `'warning'` inline. Now the check says *what* is wrong and the profile says *how much it matters* — one source of truth (`DEFAULT_SEVERITY`) instead of sixteen.
+
+### Verified
+- `npm run lint`, `npm run typecheck`: clean
+- `npm test`: 113/113; `profile.ts` ≈ 92 % statements, `rules.ts` 98 %, `store.ts` 98 %, `duplicates.ts` 100 %
+- `npm run build`: succeeds
+- Production build in Chromium with the demo data: named the profile, turned `whitespace` off, made `phone-format` an error, set "likely" to 0.85, added `raj = rajesh` → preview "Issues 236 → 225 (33 → 78 errors)"; applied; audit entry listed the 5 settings. 390 px width: no horizontal scroll. Screenshots 09 and 10 from that run.
+
+### Practice questions
+1. Why is the rule profile a JSON file and not code? What can't it express?
+2. How does `parseProfile` treat a file with a missing key, an unknown rule, and `"likelyThreshold": "high"`? Why handle them differently?
+3. Making `phone-format` an error took the demo from 33 to 78 errors while total issues went down. Explain.
+4. Why is the profile kept when you import a new file, while the undo history is cleared?
+5. How did you make sure adding profiles didn't change existing behaviour?
+6. Why does the "since import" score get recalculated when the profile changes?
+
+---
+
 ## 2026-12-01 (evening) — v0.2: undo with an append-only audit trail
 
 ### What changed

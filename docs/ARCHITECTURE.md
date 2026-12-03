@@ -7,13 +7,13 @@ DataSteward is a single-page React application with no backend. All business log
 ```mermaid
 flowchart LR
   F[CSV file] --> P[csv.ts<br/>parseCsv] --> M[mapping.ts<br/>headers → fields]
-  M --> S[(WorkbenchState<br/>records · original · dismissedPairs · audit · undoStack)]
+  M --> S[(WorkbenchState<br/>records · original · dismissedPairs · audit · undoStack · profile)]
 
   S --> V[rules.ts<br/>validateAll] --> Q[quality.ts<br/>report + scores]
   S --> D[duplicates.ts<br/>block → score → group]
 
   subgraph UI [React components]
-    O[Overview] --- I[Issues] --- DU[Duplicates + merge editor] --- A[Audit log] --- E[Export]
+    O[Overview] --- I[Issues] --- DU[Duplicates + merge editor] --- RU[Rules] --- A[Audit log] --- E[Export]
   end
 
   Q --> O
@@ -22,6 +22,9 @@ flowchart LR
   DU -->|proposeMerge| MG[merge.ts<br/>survivorship]
   O & I & DU -->|dispatch action| R[store.ts<br/>reducer]
   H[Header: Undo / Ctrl+Z] -->|undo| R
+  J[profile JSON] -->|parseProfile| RU
+  RU -->|setProfile| R
+  S -. profile .-> V & D
   R --> S
   S --> X[exporters.ts<br/>clean CSV · audit CSV] --> E
 ```
@@ -29,11 +32,12 @@ flowchart LR
 ## Data flow
 
 1. **Import** — `parseCsv` turns text into rows (RFC 4180: quoted commas, doubled quotes, line breaks inside quotes, CRLF/LF, Excel BOM; an unclosed quote is rejected rather than guessed). `rowsToRecords` maps headers to the 12 known fields using a synonym list and gives each row a stable ID (`R0001`…).
-2. **State** — `useReducer(reducer)` holds the current records, the untouched imported records (for the "since import" score), dismissed duplicate pairs, the audit log and the undo stack.
-3. **Derived data** — on every change `App` recomputes, with `useMemo`: issues (`validateAll`), the quality report, and duplicate groups. Nothing derived is stored, so it can never be out of date.
-4. **Actions** — `import`, `applyFixes`, `editField`, `merge`, `dismissPairs`, `undo`, `reset`. Each returns a new state and appends an audit entry with field-level before/after values. Actions that would change nothing return the same state object (no empty audit entries and no undo step). "Not the same person" on a group is one `dismissPairs` action, so it is one audit entry and one undo step.
-5. **Undo** — the exported `reducer` wraps the internal `apply` function. When an undoable action (`applyFixes`, `editField`, `merge`, `dismissPairs`) actually changes state, it pushes an `UndoStep` — the `records` and `dismissedPairs` *before* the change plus the ID of the audit entry it produced. `undo` pops the newest step, restores those two values and **appends** an `undo` audit entry (`undoes: <id>`, reversed field changes, restored record IDs). The audit log is never edited; the Audit panel derives "Undone by #N" from the `undoes` links. At most 50 steps are kept; `import` and `reset` clear the stack.
-6. **Export** — `recordsToCsv` and `auditToCsv` produce CSV with formula-injection protection; the browser downloads them via a Blob URL.
+2. **State** — `useReducer(reducer)` holds the current records, the untouched imported records (for the "since import" score), dismissed duplicate pairs, the audit log, the undo stack and the active rule profile.
+3. **Derived data** — on every change `App` recomputes, with `useMemo`: issues (`validateAll(records, date, profile)`), the quality report, and duplicate groups (`findDuplicatePairs(records, dismissed, profile)`). The import-time score is recomputed with the current profile too, so "since import" always compares like with like. Nothing derived is stored, so it can never be out of date.
+4. **Actions** — `import`, `applyFixes`, `editField`, `merge`, `dismissPairs`, `setProfile`, `undo`, `reset`. Each returns a new state and appends an audit entry with field-level before/after values. Actions that would change nothing return the same state object (no empty audit entries and no undo step). "Not the same person" on a group is one `dismissPairs` action, so it is one audit entry and one undo step.
+5. **Rule profile** — the Rules tab edits a *draft* copy of the profile and previews its effect (issue and duplicate counts, per-rule counts) by running the same core functions on the draft. Nothing changes until **Apply**, which dispatches one `setProfile` action. The reducer computes `diffProfiles(old, new)`; no differences → no change, otherwise it appends a `profile` audit entry whose `settings` list each changed setting (`Rule: whitespace`, `on, warning` → `off`). The profile survives a new import and "Start over" because it is configuration, not data; the import entry records which profile was in effect.
+6. **Undo** — the exported `reducer` wraps the internal `apply` function. When an undoable action (`applyFixes`, `editField`, `merge`, `dismissPairs`, `setProfile`) actually changes state, it pushes an `UndoStep` — the `records`, `dismissedPairs` and `profile` *before* the change plus the ID of the audit entry it produced. `undo` pops the newest step, restores those two values and **appends** an `undo` audit entry (`undoes: <id>`, reversed field changes, restored record IDs). The audit log is never edited; the Audit panel derives "Undone by #N" from the `undoes` links. At most 50 steps are kept; `import` and `reset` clear the stack.
+7. **Export** — `recordsToCsv` and `auditToCsv` produce CSV with formula-injection protection; the browser downloads them via a Blob URL.
 
 ## Components
 
@@ -42,15 +46,16 @@ flowchart LR
 | Core | `csv.ts` | Parse/write CSV; prefix `= + - @` cells with `'` |
 | Core | `mapping.ts` | Header synonyms, unmapped/missing column report |
 | Core | `normalize.ts` | Names, email, NANP phone, Canadian postal code, province (codes, names, aliases), postal region ↔ province, unambiguous date parsing, age |
-| Core | `rules.ts` | 16 validation rules; `suggestedValue` only for formatting-only fixes; record score |
+| Core | `profile.ts` | Rule profile type and defaults, `parseProfile` (validates untrusted JSON, fills defaults), `serializeProfile`, `diffProfiles`, nickname text format |
+| Core | `rules.ts` | 16 validation rules, filtered and graded by the profile; `suggestedValue` only for formatting-only fixes; record score |
 | Core | `quality.ts` | Dataset report: average score, clean records, errors, issues by rule, completeness |
-| Core | `similarity.ts` | Jaro–Winkler, Soundex, nickname canonicalisation |
+| Core | `similarity.ts` | Jaro–Winkler, Soundex, nickname canonicalisation (built-in list + profile nicknames) |
 | Core | `duplicates.ts` | Blocking keys, pair scoring with reasons, thresholds, union–find grouping |
 | Core | `merge.ts` | Survivorship proposal, survivor ID |
 | Core | `store.ts` | Reducer and audit log |
 | Core | `exporters.ts` | Clean-records and audit CSV |
 | Core | `demoData.ts` | Seeded generator of fictional inquiries with realistic defects and duplicates |
-| UI | `components/*` | One component per tab; `DuplicatesPanel` contains the `MergeEditor` |
+| UI | `components/*` | One component per tab; `DuplicatesPanel` contains the `MergeEditor`; `RulesPanel` holds the draft profile and preview |
 
 ## Data model
 
@@ -63,13 +68,22 @@ interface DuplicatePair { key: 'R0001|R0042'; a; b; score: number; level: 'likel
 interface DuplicateGroup { id; recordIds: string[]; pairs: DuplicatePair[]; level; bestScore }
 
 interface AuditEntry {
-  id: number; at: string /* ISO */; action: 'import' | 'auto-fix' | 'merge' | 'dismiss-duplicate' | 'edit' | 'undo';
+  id: number; at: string /* ISO */; action: 'import' | 'auto-fix' | 'merge' | 'dismiss-duplicate' | 'edit' | 'profile' | 'undo';
   recordIds: string[]; summary: string;
   changes: { field; from; to; source }[];   // source = rule, reviewer, "R0042 (most recently updated)" or "undo of #3"
   undoes?: number;                           // only on 'undo' entries
+  settings?: { setting; from; to }[];        // 'profile' entries and their undos
 }
 
-interface UndoStep { entryId: number; records: ContactRecord[]; dismissedPairs: string[] } // state before entry #entryId
+interface UndoStep { entryId: number; records: ContactRecord[]; dismissedPairs: string[]; profile: RuleProfile } // state before entry #entryId
+
+interface RuleProfile {
+  version: 1; name: string;
+  rules: Record<RuleId, { enabled: boolean; severity: 'error' | 'warning' }>;   // all 16 rules
+  requiredFields: ContactField[]; minAge: number; maxAge: number;
+  likelyThreshold: number; possibleThreshold: number;                          // 0.5 ≤ possible ≤ likely ≤ 1
+  nicknames: Record<string, string>;                                           // added to the built-in list
+}
 ```
 
 All fields are strings, as they are in a CSV export; values are interpreted by the rules, not converted on import, so the original text is never lost.
@@ -82,7 +96,7 @@ All fields are strings, as they are in a CSV export; values are interpreted by t
 | Name similarity | `0.4 × first + 0.6 × last` Jaro–Winkler; first name counts as identical when both map to the same formal name (Bob/Robert). Swapped first/last is detected when it scores ≥ 0.9 and clearly better. |
 | Score | Weighted over fields present in both records: name 0.35, email 0.30, phone 0.20, date of birth 0.15, postal 0.05. Email/phone mismatches count at half weight. |
 | Guards | Conflicting date of birth, overall name similarity < 0.75 or first-name similarity < 0.8 → score capped at 0.6 (below the 0.75 threshold). |
-| Levels | ≥ 0.90 likely, 0.75–0.89 possible. |
+| Levels | Default ≥ 0.90 likely, 0.75–0.89 possible; both thresholds come from the rule profile. |
 | Grouping | Union–find over pairs; group level = best pair. Dismissed pairs are excluded before scoring. |
 
 ## Survivorship (merge) rules
@@ -104,6 +118,10 @@ For each field: ignore empty values; for email, phone and date of birth prefer v
 | Explainable scores | Every duplicate shows its reasons and every merge value shows its rule — a data steward must be able to justify a merge. |
 | Blocking + cap on block size | Keeps comparisons near-linear; avoids one shared value creating thousands of pairs. |
 | Keep the oldest ID on merge | External systems usually reference the first ID created. |
+| Rule profile is data (JSON), not code | A team can agree on settings, share a file and see exactly what differs. It cannot run code, so importing someone's file is safe. |
+| Imported profiles are validated, not trusted | Wrong types, unknown rules and impossible combinations (likely < possible, min age ≥ max age) are reported line by line and nothing is applied; missing keys fall back to defaults so short or older files still load. |
+| Preview before apply | Turning a rule off or lowering a threshold changes hundreds of results at once. Showing "236 → 225 issues" first, and applying as one audited, undoable step, keeps that decision deliberate. |
+| Severity lives in the profile, not in each check | `DEFAULT_SEVERITY` is the single source; the checks only say *what* is wrong. |
 | Deterministic demo data | A seeded generator gives identical screenshots and tests, and guarantees no real people. |
 
 ## Testing
@@ -116,6 +134,5 @@ For each field: ignore empty values; for email, phone and date of birth prefer v
 ## Possible next steps
 
 - Web Worker for files over ~10,000 rows.
-- Configurable rules and thresholds (per institution), saved as JSON.
 - Redo (currently an undo is final; the change can be made again by hand).
 - Field-level confidence on merges and a "merge all likely groups" batch action with review.
