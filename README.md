@@ -18,7 +18,8 @@ It was built around a real problem in admissions work: the same prospective stud
 | **Fix safely** | One click applies only formatting fixes that cannot change meaning (e.g. `9025550123` → `(902) 555-0123`, `b2g2w5` → `B2G 2W5`, `Nova Scotia` → `NS`). Anything that needs judgement — an invalid email, `03/04/2001`, a postal code from another province — is left for a person and can be edited inline. |
 | **Find duplicates** | Fuzzy matching with Jaro–Winkler name similarity, nicknames (Bob → Robert), swapped first/last names, email, phone, date of birth and postal code. Blocking keeps it fast; overlapping matches are grouped with union–find. Results are "likely" (≥ 90 %) or "possible" (75–89 %), each with the reasons. |
 | **Merge** | Side-by-side merge editor with proposed survivor values (agreed value → only valid value → most recently updated) that the reviewer can override field by field, or "Not the same person". |
-| **Audit & export** | Every import, fix, edit, merge and dismissal is logged with before/after values. Export the cleaned records and the audit log as CSV (formula-injection protected). |
+| **Undo** | **Undo** in the header (or Ctrl+Z / ⌘Z outside text fields) reverses the last fix, edit, merge or "not the same person" decision — up to 50 steps. A merged record comes back with its original values. The undo is itself logged; earlier audit entries are never changed. |
+| **Audit & export** | Every import, fix, edit, merge, dismissal and undo is logged with before/after values. Export the cleaned records and the audit log as CSV (formula-injection protected). |
 
 ### Screenshots
 
@@ -33,6 +34,10 @@ It was built around a real problem in admissions work: the same prospective stud
 | Export and session summary | Mobile |
 |---|---|
 | ![Export screen](docs/screenshots/06-export.png) | ![Overview on a phone](docs/screenshots/07-mobile-overview.png) |
+
+| Undo in the audit log |
+|---|
+| ![Audit log showing a merge marked "Undone by #4" and the undo entry that restored the record](docs/screenshots/08-audit-undo.png) |
 
 Screenshots use the built-in demo dataset: ~450 **fictional** admissions inquiries generated from a fixed seed, with reserved `example.com` / `example.ca` emails and 555-01xx phone numbers.
 
@@ -69,10 +74,10 @@ To try your own data, click **Download sample CSV** on the import screen to see 
 
 ## Testing
 
-76 tests:
+89 tests:
 
-- **Domain logic (`src/core`, ~98 % statement coverage):** CSV parsing edge cases and injection protection, header mapping, every normalisation and validation rule (including ambiguous dates and postal/province mismatches), the quality score, Jaro–Winkler and Soundex, duplicate scoring (nicknames, swapped names, family members, conflicting birth dates), blocking, grouping, survivorship rules, every reducer action and its audit entry, CSV exports, and the demo generator (deterministic, fictional-only values).
-- **UI (`src/__tests__`):** import (valid file, unreadable file), safe fixes, inline edit of an issue, merging, overriding a survivor value, dismissing a false match, the demo dataset and starting over.
+- **Domain logic (`src/core`, ~98 % statement coverage):** CSV parsing edge cases and injection protection, header mapping, every normalisation and validation rule (including ambiguous dates and postal/province mismatches), the quality score, Jaro–Winkler and Soundex, duplicate scoring (nicknames, swapped names, family members, conflicting birth dates), blocking, grouping, survivorship rules, every reducer action and its audit entry, undo (fixes, merges, dismissals, multiple steps, the 50-step limit, history cleared on import), CSV exports, and the demo generator (deterministic, fictional-only values).
+- **UI (`src/__tests__`):** import (valid file, unreadable file), safe fixes, inline edit of an issue, merging, overriding a survivor value, dismissing a false match, undo from the button and with Ctrl+Z (and Ctrl+Z left alone while typing), the demo dataset and starting over.
 
 GitHub Actions runs lint, type-check, tests with coverage and the build on every push and pull request.
 
@@ -93,7 +98,7 @@ src/
 │   ├── similarity.ts     # Jaro–Winkler, Soundex, nicknames
 │   ├── duplicates.ts     # Blocking, pair scoring, grouping
 │   ├── merge.ts          # Survivorship rules
-│   ├── store.ts          # Reducer: every change + its audit entry
+│   ├── store.ts          # Reducer: every change + its audit entry; undo stack
 │   ├── exporters.ts      # Clean-records and audit CSV
 │   └── demoData.ts       # Seeded fictional dataset
 ├── components/           # Import, Overview, Issues, Duplicates, Audit, Export
@@ -109,6 +114,7 @@ docs/ARCHITECTURE.md · DEVLOG.md · docs/screenshots/
 - Names typed in mixed case are left alone (so "MacDonald" is not turned into "Macdonald"); "mcdonald" becomes "Mcdonald".
 - No direct CRM connection: it works on exported files and produces files to re-import.
 - Data is kept in memory only; refreshing the page clears it.
+- Undo has no redo; an undone change can be made again by hand.
 
 ## How this was built
 

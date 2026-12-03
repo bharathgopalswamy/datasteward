@@ -6,19 +6,24 @@ const LABELS: Record<AuditEntry['action'], string> = {
   merge: 'Merge',
   'dismiss-duplicate': 'Not a duplicate',
   edit: 'Manual edit',
+  undo: 'Undo',
 };
 
 export function AuditPanel({ audit }: { audit: AuditEntry[] }) {
+  // Entries are never edited or removed; an undo adds a new entry pointing at the one it reversed.
+  const undoneBy = new Map(audit.filter((e) => e.undoes !== undefined).map((e) => [e.undoes!, e.id]));
   return (
     <section className="panel">
       <h3>Audit log</h3>
-      <p className="muted">Every change since import, newest first. Download it from the Export tab.</p>
+      <p className="muted">Every change since import, newest first. Undoing a change adds a new entry; nothing is removed. Download it from the Export tab.</p>
       <ol className="audit">
         {[...audit].reverse().map((entry) => (
-          <li key={entry.id}>
+          <li key={entry.id} className={undoneBy.has(entry.id) ? 'undone' : undefined}>
             <div className="audit-head">
+              <span className="muted mono">#{entry.id}</span>
               <span className="badge">{LABELS[entry.action]}</span>
               <strong>{entry.summary}</strong>
+              {undoneBy.has(entry.id) && <span className="badge badge-warning badge-plain">Undone by #{undoneBy.get(entry.id)}</span>}
               <time dateTime={entry.at}>{new Date(entry.at).toLocaleString()}</time>
             </div>
             {entry.changes.length > 0 && (

@@ -1,9 +1,10 @@
-import { useMemo, useReducer, useState } from 'react';
+import { useEffect, useMemo, useReducer, useState } from 'react';
 import {
   buildQualityReport,
   findDuplicatePairs,
   groupPairs,
   initialState,
+  lastUndoable,
   reducer,
   validateAll,
   type ContactField,
@@ -43,6 +44,22 @@ export default function App({ now = () => new Date() }: Props) {
 
   const at = () => now().toISOString();
   const hasData = state.records.length > 0 || state.audit.length > 0;
+  const undoable = lastUndoable(state);
+
+  // Ctrl+Z / Cmd+Z undoes the last change, except while typing in a field
+  // (there the browser's own text undo is what the person expects).
+  useEffect(() => {
+    if (!undoable) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'z' || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      e.preventDefault();
+      dispatch({ type: 'undo', at: now().toISOString() });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [undoable, now]);
 
   const handleImport = (fileName: string, records: ContactRecord[], importNotes: string[]) => {
     dispatch({ type: 'import', fileName, records, at: at() });
@@ -72,6 +89,16 @@ export default function App({ now = () => new Date() }: Props) {
         {hasData && (
           <div className="file">
             <span className="mono">{state.fileName}</span>
+            <button
+              type="button"
+              className="btn btn-small"
+              disabled={!undoable}
+              title={undoable ? `Undo: ${undoable.summary} (Ctrl+Z)` : 'Nothing to undo'}
+              aria-label={undoable ? `Undo: ${undoable.summary}` : 'Undo (nothing to undo)'}
+              onClick={() => dispatch({ type: 'undo', at: at() })}
+            >
+              Undo
+            </button>
             <button type="button" className="btn btn-small" onClick={() => { dispatch({ type: 'reset' }); setNotes([]); }}>
               Start over
             </button>
@@ -126,7 +153,7 @@ export default function App({ now = () => new Date() }: Props) {
                 records={state.records}
                 groups={groups}
                 onMerge={(recordIds: string[], choices: FieldChoice[]) => dispatch({ type: 'merge', recordIds, choices, at: at() })}
-                onDismiss={(group: DuplicateGroup) => group.pairs.forEach((p) => dispatch({ type: 'dismissPair', a: p.a, b: p.b, at: at() }))}
+                onDismiss={(group: DuplicateGroup) => dispatch({ type: 'dismissPairs', pairs: group.pairs.map((p) => ({ a: p.a, b: p.b })), at: at() })}
               />
             )}
             {tab === 'audit' && <AuditPanel audit={state.audit} />}
