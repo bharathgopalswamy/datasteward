@@ -163,6 +163,7 @@ export default function App({ now = () => new Date() }: Props) {
                 groups={groups}
                 onMerge={(recordIds: string[], choices: FieldChoice[]) => dispatch({ type: 'merge', recordIds, choices, at: at() })}
                 onDismiss={(group: DuplicateGroup) => dispatch({ type: 'dismissPairs', pairs: group.pairs.map((p) => ({ a: p.a, b: p.b })), at: at() })}
+                onMergeBatch={(merges) => dispatch({ type: 'mergeBatch', merges, at: at() })}
               />
             )}
             {tab === 'rules' && (

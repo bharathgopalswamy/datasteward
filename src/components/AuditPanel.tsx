@@ -4,6 +4,7 @@ const LABELS: Record<AuditEntry['action'], string> = {
   import: 'Import',
   'auto-fix': 'Safe fixes',
   merge: 'Merge',
+  'batch-merge': 'Batch merge',
   'dismiss-duplicate': 'Not a duplicate',
   edit: 'Manual edit',
   profile: 'Rule profile',
