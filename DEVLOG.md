@@ -4,6 +4,43 @@ What changed, why, and what to understand about it. Each entry ends with intervi
 
 ---
 
+## 2026-12-03 — v0.2: "merge all likely groups" with a review step
+
+### What changed
+
+| Area | What | Files |
+|---|---|---|
+| Planning | `planBatchMerge(groups, records)` returns the likely groups that can be merged in bulk, each with the proposed merge (same `proposeMerge` survivorship rules as the editor), the surviving ID and the **values to check**: fields where records disagree and the newest value was picked (excluding `updatedAt` and `source`). `isLikelyConnected` holds back groups where a record is joined only by a "possible" link | `core/batchMerge.ts` |
+| Reducer | New `mergeBatch` action: all-or-nothing (missing record or overlapping groups → no change), one `batch-merge` audit entry, one undo step. The single `merge` action now shares a `mergeInto` helper with it. Summary names the first 5 merges then "and N more"; each change's source names its merge (`R0226 ← R0300 (most recently updated)`) | `core/store.ts`, `core/types.ts` |
+| UI | **Merge all likely (N)…** on the Duplicates tab opens a review list: checkbox per group, names and IDs, match %, values to check. Select all / none / "Untick groups with values to check"; confirm button shows the group and record count; Cancel changes nothing. Audit panel label "Batch merge" | `components/BatchMergeReview.tsx`, `components/DuplicatesPanel.tsx`, `components/AuditPanel.tsx`, `App.tsx`, `index.css` |
+| Tests | +14 (127 total): likely-connectivity, planning and conflicts, stale groups, reducer merge/undo/all-or-nothing/summary, audit CSV rows, the whole demo dataset, two UI flows | `core/__tests__/batchMerge.test.ts`, `__tests__/App.test.tsx` |
+| Docs | README (feature, screenshots 11–12, tests), ARCHITECTURE (flow step 7, component, 3 decisions) | `README.md`, `docs/` |
+
+### Key concepts
+
+**Why not just merge every "likely" group?** Grouping uses union–find: if A≈B is likely and B≈C is only possible, all three land in one group labelled "likely" (the group takes its best pair). Merging that in bulk could absorb a different person through the weak link. So a group qualifies only if the likely pairs *alone* connect every record. `isLikelyConnected` checks this by starting at one record and repeatedly adding any record joined to a reached one by a likely pair.
+
+**What the reviewer actually needs to see.** On the demo data all 40 likely groups qualify, and 33 have at least one value the merge would drop. Most are harmless, but some are not: one copy has first and last names swapped, or a different program. "Newest wins" would keep whichever was typed last. Listing those values per group turns a blind bulk action into a two-minute review, and "Untick groups with values to check" leaves only the 7 groups where nothing is lost.
+
+**All or nothing.** The reducer merges into a working copy and returns the original state if any merge can't be applied. A half-applied batch would be a state nobody reviewed.
+
+**One entry, one undo.** The reviewer made one decision, so the log has one entry and Undo reverses it in one step. The existing undo wrapper does this automatically: `mergeBatch` is added to the undoable actions and the snapshot is taken before it.
+
+### Verified
+- `npm run lint`, `npm run typecheck`: clean
+- `npm test`: 127/127; `batchMerge.ts` 100 % lines, `store.ts` 100 % lines; core overall ≈ 97 % statements
+- `npm run build`: succeeds
+- Production build in Chromium with the demo data: "Merge all likely (40)…" → "40 of 40 groups selected · 33 with values to check"; unticking those leaves "Merge 7 groups (14 records)"; merging all 40 (81 records → 40) left 5 duplicate groups and one "Batch merge" audit entry with 52 field changes; Undo brought back 45 groups. 390 px: no horizontal page scroll (the table scrolls inside its box); no console errors. Screenshots 11 and 12 from that run.
+
+### Practice questions
+1. Why can a group labelled "likely" still be unsafe to merge automatically, and how do you detect it?
+2. Why does the batch merge write one audit entry instead of one per group? What does the audit CSV do to keep it traceable?
+3. What does "all or nothing" mean in the reducer, and why is it better than skipping the group that fails?
+4. Survivorship picks the newest value. When is that wrong, and how does the review step handle it?
+5. How did adding batch merge to undo require almost no new undo code?
+
+---
+
 ## 2026-12-02 — v0.2: configurable rule profile (JSON import/export)
 
 ### What changed

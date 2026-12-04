@@ -147,6 +147,13 @@ p { margin: 0 0 12px; }
 .merge-table tr.differs { background: #fffbf0; }
 .pick { display: flex; align-items: flex-start; gap: 6px; cursor: pointer; }
 .pick input { margin-top: 3px; accent-color: var(--accent); }
+.batch-list { max-height: 560px; overflow-y: auto; }
+.batch-list td { vertical-align: top; }
+.batch-list th:first-child, .batch-list td:first-child { width: 1%; text-align: center; }
+.batch-list tr.differs { background: #fffbf0; }
+.block { display: block; }
+.conflicts { margin: 0; padding-left: 16px; }
+.conflicts li + li { margin-top: 2px; }
 .merge-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
 
 /* Audit */
