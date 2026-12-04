@@ -32,6 +32,9 @@ export interface UndoStep {
   profile: RuleProfile;
 }
 
+/** How many merges a batch-merge audit summary names before "and N more". */
+export const SUMMARY_MERGES = 5;
+
 /** How many steps can be undone. Older snapshots are dropped first. */
 export const UNDO_LIMIT = 50;
 
@@ -39,6 +42,7 @@ export type Action =
   | { type: 'import'; fileName: string; records: ContactRecord[]; at: string }
   | { type: 'applyFixes'; issues: Issue[]; at: string }
   | { type: 'merge'; recordIds: string[]; choices: FieldChoice[]; at: string }
+  | { type: 'mergeBatch'; merges: { recordIds: string[]; choices: FieldChoice[] }[]; at: string }
   | { type: 'dismissPairs'; pairs: { a: string; b: string }[]; at: string }
   | { type: 'editField'; recordId: string; field: (typeof CONTACT_FIELDS)[number]; value: string; at: string }
   | { type: 'setProfile'; profile: RuleProfile; at: string }
@@ -63,7 +67,34 @@ export function lastUndoable(state: WorkbenchState): AuditEntry | undefined {
   return step && state.audit.find((e) => e.id === step.entryId);
 }
 
-const UNDOABLE = new Set<Action['type']>(['applyFixes', 'merge', 'dismissPairs', 'editField', 'setProfile']);
+const UNDOABLE = new Set<Action['type']>(['applyFixes', 'merge', 'mergeBatch', 'dismissPairs', 'editField', 'setProfile']);
+
+interface MergeResult {
+  records: ContactRecord[];
+  keepId: string;
+  removed: string[];
+  changes: FieldChange[];
+}
+
+/** Applies one merge to a record list, or returns null if it cannot be applied as given. */
+function mergeInto(records: ContactRecord[], ids: string[], choices: FieldChoice[]): MergeResult | null {
+  if (ids.length < 2 || new Set(ids).size !== ids.length) return null;
+  const toMerge = records.filter((r) => ids.includes(r.id));
+  if (toMerge.length !== ids.length) return null;
+
+  const merged = buildMergedRecord(ids, choices);
+  const keepId = survivorId(ids);
+  const survivor = toMerge.find((r) => r.id === keepId)!;
+  const removed = ids.filter((id) => id !== keepId);
+  return {
+    records: records.filter((r) => !removed.includes(r.id)).map((r) => (r.id === keepId ? merged : r)),
+    keepId,
+    removed,
+    changes: choices
+      .filter((c) => c.value !== survivor[c.field])
+      .map((c) => ({ field: c.field, from: survivor[c.field], to: c.value, source: `${c.fromRecordId} (${c.rule})` })),
+  };
+}
 
 /**
  * Public reducer: applies the action, and for every change that went through
@@ -142,29 +173,59 @@ function apply(state: WorkbenchState, action: Action): WorkbenchState {
     }
 
     case 'merge': {
-      const ids = action.recordIds;
-      const toMerge = state.records.filter((r) => ids.includes(r.id));
-      if (toMerge.length !== ids.length || ids.length < 2) return state;
-
-      const merged = buildMergedRecord(ids, action.choices);
-      const keepId = survivorId(ids);
-      const survivor = toMerge.find((r) => r.id === keepId)!;
-      const removed = ids.filter((id) => id !== keepId);
-
+      const result = mergeInto(state.records, action.recordIds, action.choices);
+      if (!result) return state;
       return {
         ...state,
-        records: state.records.filter((r) => !removed.includes(r.id)).map((r) => (r.id === keepId ? merged : r)),
+        records: result.records,
         audit: [
           ...state.audit,
           {
             id: nextId(state.audit),
             at: action.at,
             action: 'merge',
-            recordIds: ids,
-            summary: `Merged ${removed.join(', ')} into ${keepId}`,
-            changes: action.choices
-              .filter((c) => c.value !== survivor[c.field])
-              .map((c) => ({ field: c.field, from: survivor[c.field], to: c.value, source: `${c.fromRecordId} (${c.rule})` })),
+            recordIds: action.recordIds,
+            summary: `Merged ${result.removed.join(', ')} into ${result.keepId}`,
+            changes: result.changes,
+          },
+        ],
+      };
+    }
+
+    case 'mergeBatch': {
+      // All or nothing: if any group overlaps another or refers to a record
+      // that no longer exists, nothing is merged.
+      if (!action.merges.length) return state;
+      const allIds = action.merges.flatMap((m) => m.recordIds);
+      if (new Set(allIds).size !== allIds.length) return state;
+
+      let records = state.records;
+      const changes: FieldChange[] = [];
+      const parts: string[] = [];
+      for (const m of action.merges) {
+        const result = mergeInto(records, m.recordIds, m.choices);
+        if (!result) return state;
+        records = result.records;
+        parts.push(`${result.removed.join(', ')} into ${result.keepId}`);
+        // Prefix with the surviving record, so the audit CSV says which merge each change belongs to.
+        changes.push(...result.changes.map((c) => ({ ...c, source: `${result.keepId} ← ${c.source}` })));
+      }
+      const n = action.merges.length;
+      return {
+        ...state,
+        records,
+        audit: [
+          ...state.audit,
+          {
+            id: nextId(state.audit),
+            at: action.at,
+            action: 'batch-merge',
+            recordIds: allIds,
+            // The summary names the first few merges; every record ID is in recordIds and the audit CSV.
+            summary: `Merged ${n} duplicate group${n === 1 ? '' : 's'} (${allIds.length} records → ${n}): ${parts.slice(0, SUMMARY_MERGES).join('; ')}${
+              n > SUMMARY_MERGES ? `; and ${n - SUMMARY_MERGES} more` : ''
+            }`,
+            changes,
           },
         ],
       };

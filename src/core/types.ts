@@ -63,7 +63,7 @@ export interface SettingChange {
 export interface AuditEntry {
   id: number;
   at: string;
-  action: 'import' | 'auto-fix' | 'merge' | 'dismiss-duplicate' | 'edit' | 'profile' | 'undo';
+  action: 'import' | 'auto-fix' | 'merge' | 'batch-merge' | 'dismiss-duplicate' | 'edit' | 'profile' | 'undo';
   recordIds: string[];
   summary: string;
   changes: FieldChange[];

@@ -1,17 +1,30 @@
 import { useMemo, useState } from 'react';
-import { CONTACT_FIELDS, FIELD_LABELS, proposeMerge, survivorId, type ContactRecord, type DuplicateGroup, type FieldChoice } from '../core';
+import {
+  CONTACT_FIELDS,
+  FIELD_LABELS,
+  planBatchMerge,
+  proposeMerge,
+  survivorId,
+  type ContactRecord,
+  type DuplicateGroup,
+  type FieldChoice,
+} from '../core';
+import { BatchMergeReview } from './BatchMergeReview';
 
 interface Props {
   records: ContactRecord[];
   groups: DuplicateGroup[];
   onMerge: (recordIds: string[], choices: FieldChoice[]) => void;
   onDismiss: (group: DuplicateGroup) => void;
+  onMergeBatch: (merges: { recordIds: string[]; choices: FieldChoice[] }[]) => void;
 }
 
-export function DuplicatesPanel({ records, groups, onMerge, onDismiss }: Props) {
+export function DuplicatesPanel({ records, groups, onMerge, onDismiss, onMergeBatch }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [level, setLevel] = useState<'all' | 'likely' | 'possible'>('all');
+  const [reviewing, setReviewing] = useState(false);
   const byId = useMemo(() => new Map(records.map((r) => [r.id, r])), [records]);
+  const plan = useMemo(() => planBatchMerge(groups, records), [groups, records]);
 
   const visible = groups.filter((g) => level === 'all' || g.level === level);
   const selected = groups.find((g) => g.id === selectedId) ?? visible[0];
@@ -25,11 +38,32 @@ export function DuplicatesPanel({ records, groups, onMerge, onDismiss }: Props) 
     );
   }
 
+  if (reviewing && plan.candidates.length > 0) {
+    return (
+      <BatchMergeReview
+        plan={plan}
+        byId={byId}
+        onCancel={() => setReviewing(false)}
+        onConfirm={(groupIds) => {
+          const chosen = plan.candidates.filter((c) => groupIds.includes(c.groupId));
+          onMergeBatch(chosen.map((c) => ({ recordIds: c.recordIds, choices: c.choices })));
+          setReviewing(false);
+          setSelectedId(null);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="dupes">
       <section className="panel dupes-list">
         <div className="toolbar">
           <h3>{visible.length} groups</h3>
+          {plan.candidates.length > 0 && (
+            <button type="button" className="btn btn-small" onClick={() => setReviewing(true)}>
+              Merge all likely ({plan.candidates.length})…
+            </button>
+          )}
           <label>
             Show{' '}
             <select value={level} onChange={(e) => setLevel(e.target.value as typeof level)}>

@@ -203,4 +203,52 @@ describe('App', () => {
     expect(screen.getByRole('heading', { name: '2 unsaved changes' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Apply changes' })).toBeEnabled();
   });
+
+  const TWO_PAIRS = [
+    'First Name,Last Name,Email Address,Mobile,Birthdate,Program,Last Modified',
+    'Ava,MacDonald,ava.m@example.ca,(902) 555-0123,2003-05-14,Computer Science,2026-01-01T00:00:00Z',
+    'Ava,MacDonald,ava.m@example.ca,(902) 555-0123,2003-05-14,Nursing,2026-11-01T00:00:00Z',
+    'Liam,Okafor,liam@example.com,(506) 555-0101,2001-01-01,Business,2026-03-01T00:00:00Z',
+    'Liam,Okafor,liam@example.com,(506) 555-0101,2001-01-01,Business,2026-04-01T00:00:00Z',
+  ].join('\r\n');
+
+  it('reviews and merges all likely groups as one undoable step', async () => {
+    const user = userEvent.setup();
+    render(<App now={NOW} />);
+    await user.upload(screen.getByLabelText('Choose a CSV file'), csvFile(TWO_PAIRS));
+    await user.click(await screen.findByRole('button', { name: /^Duplicates/ }));
+    await user.click(screen.getByRole('button', { name: 'Merge all likely (2)…' }));
+
+    const review = screen.getByRole('region', { name: 'Review likely merges' });
+    expect(review).toHaveTextContent('2 of 2 groups selected · 1 with values to check');
+    expect(within(review).getByText('Computer Science')).toBeInTheDocument(); // the program the merge would drop
+
+    // Hold back the group whose program differs, then merge the other one.
+    await user.click(within(review).getByRole('button', { name: 'Untick groups with values to check' }));
+    expect(within(review).getByRole('checkbox', { name: 'Include R0001, R0002' })).not.toBeChecked();
+    await user.click(within(review).getByRole('button', { name: 'Merge 1 group (2 records)' }));
+
+    expect(screen.queryByRole('region', { name: 'Review likely merges' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Duplicates/ })).toHaveTextContent('1');
+
+    await user.click(screen.getByRole('button', { name: /Audit log/ }));
+    expect(screen.getByText('Merged 1 duplicate group (2 records → 1): R0004 into R0003')).toBeInTheDocument();
+    expect(screen.getByText('Batch merge')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Undo: Merged 1 duplicate group/ }));
+    expect(screen.getByRole('button', { name: /^Duplicates/ })).toHaveTextContent('2');
+  });
+
+  it('cancels the batch review without changing anything', async () => {
+    const user = await importSample();
+    await user.click(screen.getByRole('button', { name: /^Duplicates/ }));
+    await user.click(screen.getByRole('button', { name: 'Merge all likely (1)…' }));
+    const review = screen.getByRole('region', { name: 'Review likely merges' });
+    await user.click(within(review).getByRole('button', { name: 'Select none' }));
+    expect(within(review).getByRole('button', { name: /^Merge 0 groups/ })).toBeDisabled();
+    await user.click(within(review).getByRole('button', { name: 'Cancel' }));
+
+    expect(screen.getByRole('region', { name: 'Merge editor' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Undo (nothing to undo)' })).toBeDisabled();
+  });
 });

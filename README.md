@@ -18,6 +18,7 @@ It was built around a real problem in admissions work: the same prospective stud
 | **Fix safely** | One click applies only formatting fixes that cannot change meaning (e.g. `9025550123` → `(902) 555-0123`, `b2g2w5` → `B2G 2W5`, `Nova Scotia` → `NS`). Anything that needs judgement — an invalid email, `03/04/2001`, a postal code from another province — is left for a person and can be edited inline. |
 | **Find duplicates** | Fuzzy matching with Jaro–Winkler name similarity, nicknames (Bob → Robert), swapped first/last names, email, phone, date of birth and postal code. Blocking keeps it fast; overlapping matches are grouped with union–find. Results are "likely" (≥ 90 % by default) or "possible" (75–89 %), each with the reasons; both thresholds are configurable. |
 | **Merge** | Side-by-side merge editor with proposed survivor values (agreed value → only valid value → most recently updated) that the reviewer can override field by field, or "Not the same person". |
+| **Merge all likely** | **Merge all likely (N)…** on the Duplicates tab opens a review list of every "likely" group with the merge the survivorship rules propose. Values the merge would drop because the records disagree (a different program, a typo in one surname, first and last names swapped in one copy) are listed for each group under "Values to check". The reviewer can untick any group, or untick every group with values to check in one click, then confirms. The batch is **one audit entry and one undo step**, and the audit CSV tags each field change with the merge it belongs to. A likely group that also holds a record joined only by a weaker "possible" match is never merged in bulk; it is left for the one-by-one editor. |
 | **Undo** | **Undo** in the header (or Ctrl+Z / ⌘Z outside text fields) reverses the last fix, edit, merge or "not the same person" decision — up to 50 steps. A merged record comes back with its original values. The undo is itself logged; earlier audit entries are never changed. |
 | **Rule profile** | A **Rules** tab to switch each rule on or off, change its severity (error/warning), choose required fields, set the plausible age range, adjust the "likely"/"possible" match thresholds and add the team's own nicknames (`raj = rajesh`). Changes are previewed first ("Issues: 236 → 225 · Duplicate groups: 45 → 45"), take effect only when applied, are logged setting by setting and can be undone. Profiles export and import as JSON so a team can share one set of rules; imported files are validated and rejected with reasons. |
 | **Audit & export** | Every import, fix, edit, merge, dismissal, rule-profile change and undo is logged with before/after values. Export the cleaned records and the audit log as CSV (formula-injection protected). |
@@ -43,6 +44,10 @@ It was built around a real problem in admissions work: the same prospective stud
 | Rule profile editor with live preview | Rule-profile change in the audit log |
 |---|---|
 | ![Rules tab: rules switched on/off, severities, thresholds and a preview of the effect before applying](docs/screenshots/09-rule-profile.png) | ![Audit entry listing each changed setting with its old and new value](docs/screenshots/10-audit-profile.png) |
+
+| "Merge all likely" review list | Batch merge in the audit log |
+|---|---|
+| ![Review list of 40 likely groups, each with the values the merge would drop and a checkbox to leave it out](docs/screenshots/11-batch-merge-review.png) | ![One "Batch merge" audit entry for 40 groups with each field change tagged by its merge](docs/screenshots/12-batch-merge-audit.png) |
 
 Screenshots use the built-in demo dataset: ~450 **fictional** admissions inquiries generated from a fixed seed, with reserved `example.com` / `example.ca` emails and 555-01xx phone numbers.
 
@@ -97,10 +102,10 @@ Any setting left out keeps its default, so a short hand-written file works. **Ex
 
 ## Testing
 
-113 tests:
+127 tests:
 
-- **Domain logic (`src/core`, ~98 % statement coverage):** CSV parsing edge cases and injection protection, header mapping, every normalisation and validation rule (including ambiguous dates and postal/province mismatches), the quality score, Jaro–Winkler and Soundex, duplicate scoring (nicknames, swapped names, family members, conflicting birth dates), blocking, grouping, survivorship rules, every reducer action and its audit entry, undo (fixes, merges, dismissals, multiple steps, the 50-step limit, history cleared on import), rule profiles (disabled rules, severity overrides, required fields, age range, thresholds, team nicknames, JSON import validation and round-trip, setting-by-setting diff, apply/undo in the reducer, kept across imports), CSV exports, and the demo generator (deterministic, fictional-only values).
-- **UI (`src/__tests__`):** import (valid file, unreadable file), safe fixes, inline edit of an issue, merging, overriding a survivor value, dismissing a false match, undo from the button and with Ctrl+Z (and Ctrl+Z left alone while typing), previewing/applying/undoing a rule change, invalid settings blocked, importing good and bad profile files, the demo dataset and starting over.
+- **Domain logic (`src/core`, ~98 % statement coverage):** CSV parsing edge cases and injection protection, header mapping, every normalisation and validation rule (including ambiguous dates and postal/province mismatches), the quality score, Jaro–Winkler and Soundex, duplicate scoring (nicknames, swapped names, family members, conflicting birth dates), blocking, grouping, survivorship rules, every reducer action and its audit entry, undo (fixes, merges, dismissals, multiple steps, the 50-step limit, history cleared on import), rule profiles (disabled rules, severity overrides, required fields, age range, thresholds, team nicknames, JSON import validation and round-trip, setting-by-setting diff, apply/undo in the reducer, kept across imports), batch merge (which groups qualify, values to check, all-or-nothing, one undo step, audit summary and CSV, the whole demo dataset), CSV exports, and the demo generator (deterministic, fictional-only values).
+- **UI (`src/__tests__`):** import (valid file, unreadable file), safe fixes, inline edit of an issue, merging, overriding a survivor value, dismissing a false match, undo from the button and with Ctrl+Z (and Ctrl+Z left alone while typing), previewing/applying/undoing a rule change, invalid settings blocked, importing good and bad profile files, reviewing and confirming a batch merge (unticking groups, then undoing it), cancelling the review, the demo dataset and starting over.
 
 GitHub Actions runs lint, type-check, tests with coverage and the build on every push and pull request.
 
@@ -122,6 +127,7 @@ src/
 │   ├── similarity.ts     # Jaro–Winkler, Soundex, nicknames
 │   ├── duplicates.ts     # Blocking, pair scoring, grouping
 │   ├── merge.ts          # Survivorship rules
+│   ├── batchMerge.ts     # Which likely groups can be merged in bulk; values to check
 │   ├── store.ts          # Reducer: every change + its audit entry; undo stack
 │   ├── exporters.ts      # Clean-records and audit CSV
 │   └── demoData.ts       # Seeded fictional dataset

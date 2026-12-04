@@ -34,10 +34,11 @@ flowchart LR
 1. **Import** — `parseCsv` turns text into rows (RFC 4180: quoted commas, doubled quotes, line breaks inside quotes, CRLF/LF, Excel BOM; an unclosed quote is rejected rather than guessed). `rowsToRecords` maps headers to the 12 known fields using a synonym list and gives each row a stable ID (`R0001`…).
 2. **State** — `useReducer(reducer)` holds the current records, the untouched imported records (for the "since import" score), dismissed duplicate pairs, the audit log, the undo stack and the active rule profile.
 3. **Derived data** — on every change `App` recomputes, with `useMemo`: issues (`validateAll(records, date, profile)`), the quality report, and duplicate groups (`findDuplicatePairs(records, dismissed, profile)`). The import-time score is recomputed with the current profile too, so "since import" always compares like with like. Nothing derived is stored, so it can never be out of date.
-4. **Actions** — `import`, `applyFixes`, `editField`, `merge`, `dismissPairs`, `setProfile`, `undo`, `reset`. Each returns a new state and appends an audit entry with field-level before/after values. Actions that would change nothing return the same state object (no empty audit entries and no undo step). "Not the same person" on a group is one `dismissPairs` action, so it is one audit entry and one undo step.
+4. **Actions** — `import`, `applyFixes`, `editField`, `merge`, `mergeBatch`, `dismissPairs`, `setProfile`, `undo`, `reset`. Each returns a new state and appends an audit entry with field-level before/after values. Actions that would change nothing return the same state object (no empty audit entries and no undo step). "Not the same person" on a group is one `dismissPairs` action, so it is one audit entry and one undo step.
 5. **Rule profile** — the Rules tab edits a *draft* copy of the profile and previews its effect (issue and duplicate counts, per-rule counts) by running the same core functions on the draft. Nothing changes until **Apply**, which dispatches one `setProfile` action. The reducer computes `diffProfiles(old, new)`; no differences → no change, otherwise it appends a `profile` audit entry whose `settings` list each changed setting (`Rule: whitespace`, `on, warning` → `off`). The profile survives a new import and "Start over" because it is configuration, not data; the import entry records which profile was in effect.
-6. **Undo** — the exported `reducer` wraps the internal `apply` function. When an undoable action (`applyFixes`, `editField`, `merge`, `dismissPairs`, `setProfile`) actually changes state, it pushes an `UndoStep` — the `records`, `dismissedPairs` and `profile` *before* the change plus the ID of the audit entry it produced. `undo` pops the newest step, restores those two values and **appends** an `undo` audit entry (`undoes: <id>`, reversed field changes, restored record IDs). The audit log is never edited; the Audit panel derives "Undone by #N" from the `undoes` links. At most 50 steps are kept; `import` and `reset` clear the stack.
-7. **Export** — `recordsToCsv` and `auditToCsv` produce CSV with formula-injection protection; the browser downloads them via a Blob URL.
+6. **Undo** — the exported `reducer` wraps the internal `apply` function. When an undoable action (`applyFixes`, `editField`, `merge`, `mergeBatch`, `dismissPairs`, `setProfile`) actually changes state, it pushes an `UndoStep` — the `records`, `dismissedPairs` and `profile` *before* the change plus the ID of the audit entry it produced. `undo` pops the newest step, restores those two values and **appends** an `undo` audit entry (`undoes: <id>`, reversed field changes, restored record IDs). The audit log is never edited; the Audit panel derives "Undone by #N" from the `undoes` links. At most 50 steps are kept; `import` and `reset` clear the stack.
+7. **Batch merge** — `planBatchMerge(groups, records)` picks the "likely" groups whose records are all joined by likely pairs (`isLikelyConnected`: a breadth-first walk over likely pairs only) and proposes each merge with `proposeMerge`. For each it lists *conflicts*: fields where the records disagree and the value was chosen only because it is newest (`updatedAt` and `source` are excluded — newest is correct for them by definition). `BatchMergeReview` shows the list; the reviewer unticks groups and confirms. That dispatches **one** `mergeBatch` action. The reducer applies the merges in order on a working copy; if any group refers to a missing record or two groups share a record, it returns the old state unchanged (all or nothing). It writes one `batch-merge` audit entry (summary names the first five merges, `recordIds` holds all of them, each change's `source` is prefixed with the surviving ID: `R0226 ← R0300 (most recently updated)`) and, through the same wrapper, one undo step.
+8. **Export** — `recordsToCsv` and `auditToCsv` produce CSV with formula-injection protection; the browser downloads them via a Blob URL.
 
 ## Components
 
@@ -52,10 +53,11 @@ flowchart LR
 | Core | `similarity.ts` | Jaro–Winkler, Soundex, nickname canonicalisation (built-in list + profile nicknames) |
 | Core | `duplicates.ts` | Blocking keys, pair scoring with reasons, thresholds, union–find grouping |
 | Core | `merge.ts` | Survivorship proposal, survivor ID |
+| Core | `batchMerge.ts` | Which likely groups can be merged in bulk (`isLikelyConnected`), proposed merges and values to check |
 | Core | `store.ts` | Reducer and audit log |
 | Core | `exporters.ts` | Clean-records and audit CSV |
 | Core | `demoData.ts` | Seeded generator of fictional inquiries with realistic defects and duplicates |
-| UI | `components/*` | One component per tab; `DuplicatesPanel` contains the `MergeEditor`; `RulesPanel` holds the draft profile and preview |
+| UI | `components/*` | One component per tab; `DuplicatesPanel` contains the `MergeEditor` and opens `BatchMergeReview`; `RulesPanel` holds the draft profile and preview |
 
 ## Data model
 
@@ -68,7 +70,7 @@ interface DuplicatePair { key: 'R0001|R0042'; a; b; score: number; level: 'likel
 interface DuplicateGroup { id; recordIds: string[]; pairs: DuplicatePair[]; level; bestScore }
 
 interface AuditEntry {
-  id: number; at: string /* ISO */; action: 'import' | 'auto-fix' | 'merge' | 'dismiss-duplicate' | 'edit' | 'profile' | 'undo';
+  id: number; at: string /* ISO */; action: 'import' | 'auto-fix' | 'merge' | 'batch-merge' | 'dismiss-duplicate' | 'edit' | 'profile' | 'undo';
   recordIds: string[]; summary: string;
   changes: { field; from; to; source }[];   // source = rule, reviewer, "R0042 (most recently updated)" or "undo of #3"
   undoes?: number;                           // only on 'undo' entries
@@ -122,17 +124,21 @@ For each field: ignore empty values; for email, phone and date of birth prefer v
 | Imported profiles are validated, not trusted | Wrong types, unknown rules and impossible combinations (likely < possible, min age ≥ max age) are reported line by line and nothing is applied; missing keys fall back to defaults so short or older files still load. |
 | Preview before apply | Turning a rule off or lowering a threshold changes hundreds of results at once. Showing "236 → 225 issues" first, and applying as one audited, undoable step, keeps that decision deliberate. |
 | Severity lives in the profile, not in each check | `DEFAULT_SEVERITY` is the single source; the checks only say *what* is wrong. |
+| Bulk merge only where every link is "likely" | Union–find can chain A≈B (likely) and B≈C (possible) into one "likely" group. Merging that in bulk would let one weak link pull a different person in, so such groups are held back for the one-by-one editor. |
+| Show what a bulk merge would drop, not just what it keeps | "Newest wins" is right for a phone number but can be wrong for a name (a typo or swapped names in the newer copy). Listing dropped values per group turns a blind bulk action into a quick review. |
+| Batch = one action, all or nothing | One audit entry and one undo step, matching how the reviewer thinks about it ("I merged the likely ones"). Partial application on an error would leave a state nobody reviewed. |
 | Deterministic demo data | A seeded generator gives identical screenshots and tests, and guarantees no real people. |
 
 ## Testing
 
 | Suite | Environment | Covers |
 |---|---|---|
-| `src/core/__tests__` | Vitest (jsdom) | Parsing, mapping, normalisation, rules, scores, similarity, duplicates, survivorship, reducer + audit, exports, demo data |
+| `src/core/__tests__` | Vitest (jsdom) | Parsing, mapping, normalisation, rules, scores, similarity, duplicates, survivorship, batch-merge planning, reducer + audit, exports, demo data |
 | `src/__tests__/App.test.tsx` | React Testing Library | End-to-end user flows with a fixed clock |
 
 ## Possible next steps
 
 - Web Worker for files over ~10,000 rows.
 - Redo (currently an undo is final; the change can be made again by hand).
-- Field-level confidence on merges and a "merge all likely groups" batch action with review.
+- Field-level confidence on merges.
+- Playwright smoke test in CI against the production build.
