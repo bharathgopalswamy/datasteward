@@ -16,10 +16,11 @@ It was built around a real problem in admissions work: the same prospective stud
 | **Validate** | 16 rules: required fields, email, North American phone numbers, Canadian postal codes (including letters Canada Post never uses), postal code region vs. province, province names and aliases, dates of birth (future, implausible, **ambiguous day/month order**), name capitalisation, stray spaces. |
 | **Score** | Each record gets a quality score (100 − 25 per error − 5 per warning); the dashboard shows the average, clean records, records with errors, issues by rule and field completeness. |
 | **Fix safely** | One click applies only formatting fixes that cannot change meaning (e.g. `9025550123` → `(902) 555-0123`, `b2g2w5` → `B2G 2W5`, `Nova Scotia` → `NS`). Anything that needs judgement — an invalid email, `03/04/2001`, a postal code from another province — is left for a person and can be edited inline. |
-| **Find duplicates** | Fuzzy matching with Jaro–Winkler name similarity, nicknames (Bob → Robert), swapped first/last names, email, phone, date of birth and postal code. Blocking keeps it fast; overlapping matches are grouped with union–find. Results are "likely" (≥ 90 %) or "possible" (75–89 %), each with the reasons. |
+| **Find duplicates** | Fuzzy matching with Jaro–Winkler name similarity, nicknames (Bob → Robert), swapped first/last names, email, phone, date of birth and postal code. Blocking keeps it fast; overlapping matches are grouped with union–find. Results are "likely" (≥ 90 % by default) or "possible" (75–89 %), each with the reasons; both thresholds are configurable. |
 | **Merge** | Side-by-side merge editor with proposed survivor values (agreed value → only valid value → most recently updated) that the reviewer can override field by field, or "Not the same person". |
 | **Undo** | **Undo** in the header (or Ctrl+Z / ⌘Z outside text fields) reverses the last fix, edit, merge or "not the same person" decision — up to 50 steps. A merged record comes back with its original values. The undo is itself logged; earlier audit entries are never changed. |
-| **Audit & export** | Every import, fix, edit, merge, dismissal and undo is logged with before/after values. Export the cleaned records and the audit log as CSV (formula-injection protected). |
+| **Rule profile** | A **Rules** tab to switch each rule on or off, change its severity (error/warning), choose required fields, set the plausible age range, adjust the "likely"/"possible" match thresholds and add the team's own nicknames (`raj = rajesh`). Changes are previewed first ("Issues: 236 → 225 · Duplicate groups: 45 → 45"), take effect only when applied, are logged setting by setting and can be undone. Profiles export and import as JSON so a team can share one set of rules; imported files are validated and rejected with reasons. |
+| **Audit & export** | Every import, fix, edit, merge, dismissal, rule-profile change and undo is logged with before/after values. Export the cleaned records and the audit log as CSV (formula-injection protected). |
 
 ### Screenshots
 
@@ -38,6 +39,10 @@ It was built around a real problem in admissions work: the same prospective stud
 | Undo in the audit log |
 |---|
 | ![Audit log showing a merge marked "Undone by #4" and the undo entry that restored the record](docs/screenshots/08-audit-undo.png) |
+
+| Rule profile editor with live preview | Rule-profile change in the audit log |
+|---|---|
+| ![Rules tab: rules switched on/off, severities, thresholds and a preview of the effect before applying](docs/screenshots/09-rule-profile.png) | ![Audit entry listing each changed setting with its old and new value](docs/screenshots/10-audit-profile.png) |
 
 Screenshots use the built-in demo dataset: ~450 **fictional** admissions inquiries generated from a fixed seed, with reserved `example.com` / `example.ca` emails and 555-01xx phone numbers.
 
@@ -72,12 +77,30 @@ npm run dev        # http://localhost:5173 — click "Load demo dataset"
 
 To try your own data, click **Download sample CSV** on the import screen to see the expected shape.
 
+### Rule profile file format
+
+```json
+{
+  "version": 1,
+  "name": "Admissions NS",
+  "rules": { "whitespace": { "enabled": false, "severity": "warning" }, "phone-format": { "enabled": true, "severity": "error" } },
+  "requiredFields": ["firstName", "lastName", "email", "phone"],
+  "minAge": 14,
+  "maxAge": 100,
+  "likelyThreshold": 0.85,
+  "possibleThreshold": 0.75,
+  "nicknames": { "raj": "rajesh" }
+}
+```
+
+Any setting left out keeps its default, so a short hand-written file works. **Export profile** on the Rules tab writes the full file.
+
 ## Testing
 
-89 tests:
+113 tests:
 
-- **Domain logic (`src/core`, ~98 % statement coverage):** CSV parsing edge cases and injection protection, header mapping, every normalisation and validation rule (including ambiguous dates and postal/province mismatches), the quality score, Jaro–Winkler and Soundex, duplicate scoring (nicknames, swapped names, family members, conflicting birth dates), blocking, grouping, survivorship rules, every reducer action and its audit entry, undo (fixes, merges, dismissals, multiple steps, the 50-step limit, history cleared on import), CSV exports, and the demo generator (deterministic, fictional-only values).
-- **UI (`src/__tests__`):** import (valid file, unreadable file), safe fixes, inline edit of an issue, merging, overriding a survivor value, dismissing a false match, undo from the button and with Ctrl+Z (and Ctrl+Z left alone while typing), the demo dataset and starting over.
+- **Domain logic (`src/core`, ~98 % statement coverage):** CSV parsing edge cases and injection protection, header mapping, every normalisation and validation rule (including ambiguous dates and postal/province mismatches), the quality score, Jaro–Winkler and Soundex, duplicate scoring (nicknames, swapped names, family members, conflicting birth dates), blocking, grouping, survivorship rules, every reducer action and its audit entry, undo (fixes, merges, dismissals, multiple steps, the 50-step limit, history cleared on import), rule profiles (disabled rules, severity overrides, required fields, age range, thresholds, team nicknames, JSON import validation and round-trip, setting-by-setting diff, apply/undo in the reducer, kept across imports), CSV exports, and the demo generator (deterministic, fictional-only values).
+- **UI (`src/__tests__`):** import (valid file, unreadable file), safe fixes, inline edit of an issue, merging, overriding a survivor value, dismissing a false match, undo from the button and with Ctrl+Z (and Ctrl+Z left alone while typing), previewing/applying/undoing a rule change, invalid settings blocked, importing good and bad profile files, the demo dataset and starting over.
 
 GitHub Actions runs lint, type-check, tests with coverage and the build on every push and pull request.
 
@@ -93,6 +116,7 @@ src/
 │   ├── csv.ts            # RFC 4180 parse/write, CSV-injection protection
 │   ├── mapping.ts        # Header → field auto-mapping
 │   ├── normalize.ts      # Names, email, phone, postal code, province, dates
+│   ├── profile.ts        # Rule profile: defaults, JSON parse/validate, diff
 │   ├── rules.ts          # Validation rules and quality score
 │   ├── quality.ts        # Dataset report for the dashboard
 │   ├── similarity.ts     # Jaro–Winkler, Soundex, nicknames
@@ -101,7 +125,7 @@ src/
 │   ├── store.ts          # Reducer: every change + its audit entry; undo stack
 │   ├── exporters.ts      # Clean-records and audit CSV
 │   └── demoData.ts       # Seeded fictional dataset
-├── components/           # Import, Overview, Issues, Duplicates, Audit, Export
+├── components/           # Import, Overview, Issues, Duplicates, Rules, Audit, Export
 ├── App.tsx               # State (useReducer) and derived data (useMemo)
 └── index.css
 docs/ARCHITECTURE.md · DEVLOG.md · docs/screenshots/
@@ -110,7 +134,8 @@ docs/ARCHITECTURE.md · DEVLOG.md · docs/screenshots/
 ## Limitations
 
 - Designed for files up to a few thousand rows in the browser; a larger CRM would run the same logic server-side or in a Web Worker.
-- Nickname list and validation rules are a small, Canada-focused starting set; a real deployment would configure them per organisation.
+- The built-in nickname list and the 16 rules are a small, Canada-focused starting set. A team can switch rules off, change severities and add nicknames through a rule profile, but cannot write new kinds of rules.
+- Rule profiles are not saved in the browser; export the JSON to keep one.
 - Names typed in mixed case are left alone (so "MacDonald" is not turned into "Macdonald"); "mcdonald" becomes "Mcdonald".
 - No direct CRM connection: it works on exported files and produces files to re-import.
 - Data is kept in memory only; refreshing the page clears it.

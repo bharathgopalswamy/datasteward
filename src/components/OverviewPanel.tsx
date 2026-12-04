@@ -5,11 +5,12 @@ interface Props {
   initialScore: number;
   duplicateGroups: number;
   likelyGroups: number;
+  profileName: string;
   onApplyFixes: () => void;
-  onOpen: (tab: 'issues' | 'duplicates', rule?: string) => void;
+  onOpen: (tab: 'issues' | 'duplicates' | 'rules', rule?: string) => void;
 }
 
-export function OverviewPanel({ report, initialScore, duplicateGroups, likelyGroups, onApplyFixes, onOpen }: Props) {
+export function OverviewPanel({ report, initialScore, duplicateGroups, likelyGroups, profileName, onApplyFixes, onOpen }: Props) {
   const change = report.averageScore - initialScore;
   return (
     <div className="stack">
@@ -40,7 +41,15 @@ export function OverviewPanel({ report, initialScore, duplicateGroups, likelyGro
 
       <div className="grid-2">
         <section className="panel">
-          <h3>Issues by rule</h3>
+          <div className="toolbar">
+            <h3>Issues by rule</h3>
+            <span className="small muted">
+              Profile: {profileName} ·{' '}
+              <button type="button" className="link" onClick={() => onOpen('rules')}>
+                Change rules
+              </button>
+            </span>
+          </div>
           {report.byRule.length === 0 ? (
             <p className="muted">No issues found.</p>
           ) : (

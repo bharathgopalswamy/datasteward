@@ -3,6 +3,7 @@ import { proposeMerge } from '../merge';
 import { auditToCsv, recordsToCsv } from '../exporters';
 import { initialState, lastUndoable, reducer, UNDO_LIMIT, type WorkbenchState } from '../store';
 import { validateAll } from '../rules';
+import { DEFAULT_PROFILE, type RuleProfile } from '../profile';
 import { makeRecord, REFERENCE_DATE } from './fixtures';
 
 const AT = '2026-12-01T12:00:00.000Z';
@@ -33,7 +34,7 @@ describe('reducer', () => {
     const state = imported();
     expect(state.records).toHaveLength(2);
     expect(state.original).toBe(state.records);
-    expect(state.audit).toEqual([expect.objectContaining({ id: 1, action: 'import', summary: 'Imported 2 records from inquiries.csv' })]);
+    expect(state.audit).toEqual([expect.objectContaining({ id: 1, action: 'import', summary: 'Imported 2 records from inquiries.csv (rule profile: Default)' })]);
   });
 
   it('applyFixes changes only fixable fields and records each change', () => {
@@ -164,6 +165,59 @@ describe('undo', () => {
   });
 });
 
+describe('rule profile in the reducer', () => {
+  const strict: RuleProfile = {
+    ...structuredClone(DEFAULT_PROFILE),
+    name: 'Strict',
+    requiredFields: ['firstName', 'lastName', 'email', 'phone'],
+    likelyThreshold: 0.85,
+  };
+  const setStrict = (state: WorkbenchState) => reducer(state, { type: 'setProfile', profile: strict, at: AT });
+
+  it('applies a new profile and logs each changed setting', () => {
+    const state = setStrict(imported());
+    expect(state.profile).toBe(strict);
+    expect(state.audit.at(-1)).toMatchObject({
+      id: 2,
+      action: 'profile',
+      summary: 'Changed rule profile "Strict" (3 settings)',
+      settings: [
+        { setting: 'Profile name', from: 'Default', to: 'Strict' },
+        { setting: 'Required fields', from: 'First name, Last name, Email', to: 'First name, Last name, Email, Phone' },
+        { setting: '"Likely" threshold', from: '0.9', to: '0.85' },
+      ],
+    });
+  });
+
+  it('ignores a profile identical to the current one', () => {
+    const state = imported();
+    expect(reducer(state, { type: 'setProfile', profile: structuredClone(DEFAULT_PROFILE), at: AT })).toBe(state);
+  });
+
+  it('can be undone, and the undo entry shows the settings going back', () => {
+    const undone = reducer(setStrict(imported()), { type: 'undo', at: AT });
+    expect(undone.profile).toBe(DEFAULT_PROFILE);
+    expect(undone.audit.at(-1)).toMatchObject({
+      action: 'undo',
+      undoes: 2,
+      settings: expect.arrayContaining([{ setting: '"Likely" threshold', from: '0.85', to: '0.9' }]),
+    });
+  });
+
+  it('undoing a later merge does not change the profile', () => {
+    const state = reducer(setStrict(imported()), { type: 'editField', recordId: 'R1', field: 'city', value: 'Halifax', at: AT });
+    expect(reducer(state, { type: 'undo', at: AT }).profile).toBe(strict);
+  });
+
+  it('is kept by a new import and by "start over"', () => {
+    const state = setStrict(imported());
+    const reimported = reducer(state, { type: 'import', fileName: 'b.csv', records: [makeRecord()], at: AT });
+    expect(reimported.profile).toBe(strict);
+    expect(reimported.audit[0].summary).toBe('Imported 1 records from b.csv (rule profile: Strict)');
+    expect(reducer(state, { type: 'reset' }).profile).toBe(strict);
+  });
+});
+
 describe('exporters', () => {
   it('exports records with readable headers', () => {
     const [header, row] = recordsToCsv([makeRecord()]).split('\r\n');
@@ -185,5 +239,13 @@ describe('exporters', () => {
     expect(lines).toHaveLength(4);
     expect(lines[3]).toContain(',undo,');
     expect(lines[3]).toContain('undo of #2');
+  });
+
+  it('exports one row per changed profile setting', () => {
+    const state = reducer(imported(), { type: 'setProfile', profile: { ...structuredClone(DEFAULT_PROFILE), minAge: 16 }, at: AT });
+    const lines = auditToCsv(state.audit).trim().split('\r\n');
+    expect(lines).toHaveLength(3);
+    expect(lines[2]).toContain(',profile,');
+    expect(lines[2]).toContain('Minimum age,14,16,rule profile');
   });
 });

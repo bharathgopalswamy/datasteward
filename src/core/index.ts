@@ -2,6 +2,7 @@ export * from './types';
 export * from './csv';
 export * from './mapping';
 export * from './normalize';
+export * from './profile';
 export * from './rules';
 export * from './quality';
 export * from './similarity';

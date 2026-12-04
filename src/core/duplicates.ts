@@ -1,5 +1,6 @@
 import { normalizeEmail, normalizePhone, normalizePostalCode, parseDate } from './normalize';
 import { canonicalFirstName, jaroWinkler, nameKey, soundex } from './similarity';
+import { DEFAULT_PROFILE, type RuleProfile } from './profile';
 import type { ContactRecord } from './types';
 
 export type MatchLevel = 'likely' | 'possible';
@@ -21,8 +22,12 @@ export interface DuplicateGroup {
   bestScore: number;
 }
 
-export const LIKELY_THRESHOLD = 0.9;
-export const POSSIBLE_THRESHOLD = 0.75;
+/** Default thresholds; a rule profile can change them. */
+export const LIKELY_THRESHOLD = DEFAULT_PROFILE.likelyThreshold;
+export const POSSIBLE_THRESHOLD = DEFAULT_PROFILE.possibleThreshold;
+
+/** The parts of a rule profile that duplicate detection uses. */
+export type MatchSettings = Pick<RuleProfile, 'likelyThreshold' | 'possibleThreshold' | 'nicknames'>;
 /** Blocks bigger than this (e.g. 300 people sharing a shared office phone) are skipped. */
 export const MAX_BLOCK_SIZE = 50;
 
@@ -39,12 +44,12 @@ interface Prepared {
   postal: string;
 }
 
-function prepare(r: ContactRecord): Prepared {
+function prepare(r: ContactRecord, nicknames: MatchSettings['nicknames']): Prepared {
   const dob = parseDate(r.dateOfBirth);
   return {
     id: r.id,
     first: nameKey(r.firstName),
-    firstCanonical: canonicalFirstName(r.firstName),
+    firstCanonical: canonicalFirstName(r.firstName, nicknames),
     last: nameKey(r.lastName),
     email: r.email.trim() ? normalizeEmail(r.email) : '',
     phone: normalizePhone(r.phone) ?? '',
@@ -85,9 +90,13 @@ function nameSimilarity(a: Prepared, b: Prepared): { score: number; first: numbe
  * neither helps nor hurts. A conflicting date of birth caps the score:
  * same name + different birthday is usually two people.
  */
-export function scorePair(ra: ContactRecord, rb: ContactRecord): Omit<DuplicatePair, 'level' | 'key'> {
-  const a = prepare(ra);
-  const b = prepare(rb);
+export function scorePair(
+  ra: ContactRecord,
+  rb: ContactRecord,
+  nicknames: MatchSettings['nicknames'] = DEFAULT_PROFILE.nicknames
+): Omit<DuplicatePair, 'level' | 'key'> {
+  const a = prepare(ra, nicknames);
+  const b = prepare(rb, nicknames);
   const reasons: string[] = [];
   let weighted = 0;
   let weightTotal = 0;
@@ -137,8 +146,12 @@ export function scorePair(ra: ContactRecord, rb: ContactRecord): Omit<DuplicateP
 }
 
 /** Finds duplicate pairs, skipping pairs a person already marked "not a duplicate". */
-export function findDuplicatePairs(records: ContactRecord[], dismissed: ReadonlySet<string> = new Set()): DuplicatePair[] {
-  const prepared = records.map(prepare);
+export function findDuplicatePairs(
+  records: ContactRecord[],
+  dismissed: ReadonlySet<string> = new Set(),
+  settings: MatchSettings = DEFAULT_PROFILE
+): DuplicatePair[] {
+  const prepared = records.map((r) => prepare(r, settings.nicknames));
   const byId = new Map(records.map((r) => [r.id, r]));
   const blocks = new Map<string, string[]>();
   for (const p of prepared) {
@@ -158,9 +171,9 @@ export function findDuplicatePairs(records: ContactRecord[], dismissed: Readonly
         const key = pairKey(ids[i], ids[j]);
         if (seen.has(key) || dismissed.has(key)) continue;
         seen.add(key);
-        const result = scorePair(byId.get(ids[i])!, byId.get(ids[j])!);
-        if (result.score >= POSSIBLE_THRESHOLD) {
-          pairs.push({ ...result, key, level: result.score >= LIKELY_THRESHOLD ? 'likely' : 'possible' });
+        const result = scorePair(byId.get(ids[i])!, byId.get(ids[j])!, settings.nicknames);
+        if (result.score >= settings.possibleThreshold) {
+          pairs.push({ ...result, key, level: result.score >= settings.likelyThreshold ? 'likely' : 'possible' });
         }
       }
     }
