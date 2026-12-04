@@ -201,3 +201,16 @@ p { margin: 0 0 12px; }
 .file-button { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
 .file-button input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .callout .actions { flex: none; }
+
+/* Background analysis of large files */
+.analysis-status { display: grid; gap: 10px; }
+.analysis-status h3 { margin: 0; }
+.analysis-status p { margin: 0; }
+.analysis-bar { display: flex; align-items: center; gap: 12px; }
+.analysis-bar progress {
+  flex: 1; min-width: 0; height: 10px; appearance: none; border: none; border-radius: 5px;
+  background: var(--accent-soft); overflow: hidden;
+}
+.analysis-bar progress::-webkit-progress-bar { background: var(--accent-soft); border-radius: 5px; }
+.analysis-bar progress::-webkit-progress-value { background: var(--accent); border-radius: 5px; }
+.analysis-bar progress::-moz-progress-bar { background: var(--accent); border-radius: 5px; }
