@@ -21,6 +21,7 @@ It was built around a real problem in admissions work: the same prospective stud
 | **Merge all likely** | **Merge all likely (N)…** on the Duplicates tab opens a review list of every "likely" group with the merge the survivorship rules propose. Values the merge would drop because the records disagree (a different program, a typo in one surname, first and last names swapped in one copy) are listed for each group under "Values to check". The reviewer can untick any group, or untick every group with values to check in one click, then confirms. The batch is **one audit entry and one undo step**, and the audit CSV tags each field change with the merge it belongs to. A likely group that also holds a record joined only by a weaker "possible" match is never merged in bulk; it is left for the one-by-one editor. |
 | **Undo** | **Undo** in the header (or Ctrl+Z / ⌘Z outside text fields) reverses the last fix, edit, merge or "not the same person" decision — up to 50 steps. A merged record comes back with its original values. The undo is itself logged; earlier audit entries are never changed. |
 | **Rule profile** | A **Rules** tab to switch each rule on or off, change its severity (error/warning), choose required fields, set the plausible age range, adjust the "likely"/"possible" match thresholds and add the team's own nicknames (`raj = rajesh`). Changes are previewed first ("Issues: 236 → 225 · Duplicate groups: 45 → 45"), take effect only when applied, are logged setting by setting and can be undone. Profiles export and import as JSON so a team can share one set of rules; imported files are validated and rejected with reasons. |
+| **Large files** | Files of **10,000+ rows** are analysed in a **Web Worker**, so the page stays responsive: a progress bar shows the current step (checking rules → scoring the imported file → comparing for duplicates), and the Audit log and Undo keep working. If the records change mid-run (an undo, a fix), the run is cancelled and restarted, so out-of-date results are never shown. Smaller files are analysed directly, as before. **Load large demo** on the import screen generates ~28,000 fictional records to try it. |
 | **Audit & export** | Every import, fix, edit, merge, dismissal, rule-profile change and undo is logged with before/after values. Export the cleaned records and the audit log as CSV (formula-injection protected). |
 
 ### Screenshots
@@ -48,6 +49,10 @@ It was built around a real problem in admissions work: the same prospective stud
 | "Merge all likely" review list | Batch merge in the audit log |
 |---|---|
 | ![Review list of 40 likely groups, each with the values the merge would drop and a checkbox to leave it out](docs/screenshots/11-batch-merge-review.png) | ![One "Batch merge" audit entry for 40 groups with each field change tagged by its merge](docs/screenshots/12-batch-merge-audit.png) |
+
+| Large file: analysis running in the background | Large file: results |
+|---|---|
+| ![Progress panel "Analysing 28,006 records…, Comparing records for duplicates, 21%" while the tabs stay usable](docs/screenshots/13-large-file-progress.png) | ![Overview of 28,006 records: 13,385 issues and 2,790 duplicate groups](docs/screenshots/14-large-file-overview.png) |
 
 Screenshots use the built-in demo dataset: ~450 **fictional** admissions inquiries generated from a fixed seed, with reserved `example.com` / `example.ca` emails and 555-01xx phone numbers.
 
@@ -102,10 +107,11 @@ Any setting left out keeps its default, so a short hand-written file works. **Ex
 
 ## Testing
 
-127 tests:
+151 tests:
 
-- **Domain logic (`src/core`, ~98 % statement coverage):** CSV parsing edge cases and injection protection, header mapping, every normalisation and validation rule (including ambiguous dates and postal/province mismatches), the quality score, Jaro–Winkler and Soundex, duplicate scoring (nicknames, swapped names, family members, conflicting birth dates), blocking, grouping, survivorship rules, every reducer action and its audit entry, undo (fixes, merges, dismissals, multiple steps, the 50-step limit, history cleared on import), rule profiles (disabled rules, severity overrides, required fields, age range, thresholds, team nicknames, JSON import validation and round-trip, setting-by-setting diff, apply/undo in the reducer, kept across imports), batch merge (which groups qualify, values to check, all-or-nothing, one undo step, audit summary and CSV, the whole demo dataset), CSV exports, and the demo generator (deterministic, fictional-only values).
-- **UI (`src/__tests__`):** import (valid file, unreadable file), safe fixes, inline edit of an issue, merging, overriding a survivor value, dismissing a false match, undo from the button and with Ctrl+Z (and Ctrl+Z left alone while typing), previewing/applying/undoing a rule change, invalid settings blocked, importing good and bad profile files, reviewing and confirming a batch merge (unticking groups, then undoing it), cancelling the review, the demo dataset and starting over.
+- **Domain logic (`src/core`, ~98 % statement coverage):** CSV parsing edge cases and injection protection, header mapping, every normalisation and validation rule (including ambiguous dates and postal/province mismatches), the quality score, Jaro–Winkler and Soundex, duplicate scoring (nicknames, swapped names, family members, conflicting birth dates), blocking, grouping, survivorship rules, every reducer action and its audit entry, undo (fixes, merges, dismissals, multiple steps, the 50-step limit, history cleared on import), rule profiles (disabled rules, severity overrides, required fields, age range, thresholds, team nicknames, JSON import validation and round-trip, setting-by-setting diff, apply/undo in the reducer, kept across imports), batch merge (which groups qualify, values to check, all-or-nothing, one undo step, audit summary and CSV, the whole demo dataset), CSV exports, the demo generator (deterministic, fictional-only values), the analysis used by the worker (same results as calling each step, progress only going up, results that survive a structured clone, errors posted instead of thrown) and record IDs past R9999 (ordered by number, so a merge keeps the first-imported record).
+- **UI (`src/__tests__`):** import (valid file, unreadable file), safe fixes, inline edit of an issue, merging, overriding a survivor value, dismissing a false match, undo from the button and with Ctrl+Z (and Ctrl+Z left alone while typing), previewing/applying/undoing a rule change, invalid settings blocked, importing good and bad profile files, reviewing and confirming a batch merge (unticking groups, then undoing it), cancelling the review, the demo dataset and starting over; and, with a fake worker that runs the real analysis code, the large-file flow: progress panel, audit log usable mid-run, a run cancelled by Undo, and a rule change that can't be applied until its preview has finished.
+- **Worker hook (`src/__tests__/useAnalysis.test.tsx`):** small files stay on the main thread, large files go to the worker and give the same result, stale runs are terminated and their answers ignored, the worker is stopped on unmount, and a worker that fails falls back to the main thread.
 
 GitHub Actions runs lint, type-check, tests with coverage and the build on every push and pull request.
 
@@ -130,16 +136,20 @@ src/
 │   ├── batchMerge.ts     # Which likely groups can be merged in bulk; values to check
 │   ├── store.ts          # Reducer: every change + its audit entry; undo stack
 │   ├── exporters.ts      # Clean-records and audit CSV
-│   └── demoData.ts       # Seeded fictional dataset
-├── components/           # Import, Overview, Issues, Duplicates, Rules, Audit, Export
-├── App.tsx               # State (useReducer) and derived data (useMemo)
+│   ├── demoData.ts       # Seeded fictional dataset
+│   └── analysis.ts       # analyze(): issues + report + duplicate groups, with progress; worker protocol
+├── components/           # Import, Overview, Issues, Duplicates, Rules, Audit, Export, AnalysisStatus
+├── analysis.worker.ts    # Web Worker entry: runs core/analysis.ts off the main thread
+├── useAnalysis.ts        # Hook: main thread for small files, worker for 10,000+ rows, cancels stale runs
+├── App.tsx               # State (useReducer) and derived data (useAnalysis)
 └── index.css
 docs/ARCHITECTURE.md · DEVLOG.md · docs/screenshots/
 ```
 
 ## Limitations
 
-- Designed for files up to a few thousand rows in the browser; a larger CRM would run the same logic server-side or in a Web Worker.
+- Files are limited to 5 MB (about 28,000 rows of the sample format). Rows of 10,000 or more are analysed in a Web Worker so the page stays responsive, but the analysis still takes a few seconds at that size, and CSV parsing and applying changes run on the main thread. A much larger CRM would run the same `src/core` logic server-side.
+- Blocks of more than 50 records sharing one matching key are skipped to keep matching fast (this matters more in large files); those records are still compared through their other keys (email, phone, birth date, postal code).
 - The built-in nickname list and the 16 rules are a small, Canada-focused starting set. A team can switch rules off, change severities and add nicknames through a rule profile, but cannot write new kinds of rules.
 - Rule profiles are not saved in the browser; export the JSON to keep one.
 - Names typed in mixed case are left alone (so "MacDonald" is not turned into "Macdonald"); "mcdonald" becomes "Mcdonald".

@@ -1,6 +1,7 @@
 import { normalizeEmail, normalizePhone, normalizePostalCode, parseDate } from './normalize';
 import { canonicalFirstName, jaroWinkler, nameKey, soundex } from './similarity';
 import { DEFAULT_PROFILE, type RuleProfile } from './profile';
+import { compareIds } from './merge';
 import type { ContactRecord } from './types';
 
 export type MatchLevel = 'likely' | 'possible';
@@ -30,6 +31,8 @@ export const POSSIBLE_THRESHOLD = DEFAULT_PROFILE.possibleThreshold;
 export type MatchSettings = Pick<RuleProfile, 'likelyThreshold' | 'possibleThreshold' | 'nicknames'>;
 /** Blocks bigger than this (e.g. 300 people sharing a shared office phone) are skipped. */
 export const MAX_BLOCK_SIZE = 50;
+/** How many blocks are compared between progress reports. */
+const PROGRESS_EVERY = 250;
 
 export const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
@@ -145,11 +148,16 @@ export function scorePair(
   return { a: ra.id, b: rb.id, score: Math.round(score * 1000) / 1000, reasons };
 }
 
-/** Finds duplicate pairs, skipping pairs a person already marked "not a duplicate". */
+/**
+ * Finds duplicate pairs, skipping pairs a person already marked "not a duplicate".
+ * `onProgress` is called as blocks are compared (and once at the end with done === total),
+ * so a long run in a Web Worker can show how far it has got.
+ */
 export function findDuplicatePairs(
   records: ContactRecord[],
   dismissed: ReadonlySet<string> = new Set(),
-  settings: MatchSettings = DEFAULT_PROFILE
+  settings: MatchSettings = DEFAULT_PROFILE,
+  onProgress?: (done: number, total: number) => void
 ): DuplicatePair[] {
   const prepared = records.map((r) => prepare(r, settings.nicknames));
   const byId = new Map(records.map((r) => [r.id, r]));
@@ -162,10 +170,13 @@ export function findDuplicatePairs(
     }
   }
 
+  const comparable = [...blocks.values()].filter((ids) => ids.length >= 2 && ids.length <= MAX_BLOCK_SIZE);
   const seen = new Set<string>();
   const pairs: DuplicatePair[] = [];
-  for (const ids of blocks.values()) {
-    if (ids.length < 2 || ids.length > MAX_BLOCK_SIZE) continue;
+  let done = 0;
+  for (const ids of comparable) {
+    if (onProgress && done % PROGRESS_EVERY === 0) onProgress(done, comparable.length);
+    done++;
     for (let i = 0; i < ids.length; i++) {
       for (let j = i + 1; j < ids.length; j++) {
         const key = pairKey(ids[i], ids[j]);
@@ -178,6 +189,7 @@ export function findDuplicatePairs(
       }
     }
   }
+  onProgress?.(comparable.length, comparable.length);
   return pairs.sort((x, y) => y.score - x.score);
 }
 
@@ -207,6 +219,6 @@ export function groupPairs(pairs: DuplicatePair[]): DuplicateGroup[] {
     if (pair.level === 'likely') group.level = 'likely';
     groups.set(root, group);
   }
-  for (const g of groups.values()) g.recordIds.sort();
+  for (const g of groups.values()) g.recordIds.sort(compareIds);
   return [...groups.values()].sort((x, y) => y.bestScore - x.bestScore);
 }

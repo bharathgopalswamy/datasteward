@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from '../App';
+import { FakeWorker } from '../test/fakeWorker';
 
 const NOW = () => new Date('2026-12-01T12:00:00Z');
 
@@ -250,5 +251,70 @@ describe('App', () => {
 
     expect(screen.getByRole('region', { name: 'Merge editor' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Undo (nothing to undo)' })).toBeDisabled();
+  });
+
+  describe('large files (analysed in a worker)', () => {
+    // Threshold 3 makes the 3-row sample count as "large"; the fake worker runs
+    // the real analysis code when the test calls finish().
+    const options = { threshold: 3, createWorker: () => new FakeWorker() };
+    const latest = () => FakeWorker.all.at(-1)!;
+
+    async function importLarge() {
+      FakeWorker.all = [];
+      const user = userEvent.setup();
+      render(<App now={NOW} analysisOptions={options} />);
+      await user.upload(screen.getByLabelText('Choose a CSV file'), csvFile(SAMPLE));
+      await screen.findByRole('navigation', { name: 'Sections' });
+      return user;
+    }
+
+    it('shows progress while the worker runs, then the results', async () => {
+      await importLarge();
+      expect(screen.getByRole('heading', { name: 'Analysing 3 records…' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^Issues/ })).toHaveTextContent('…');
+      expect(screen.queryByRole('button', { name: /Apply \d+ safe fixes/ })).not.toBeInTheDocument();
+
+      latest().finish(2);
+      expect(screen.getByLabelText('Analysis progress')).toHaveAttribute('value');
+      expect(screen.getByRole('status')).toHaveTextContent(/Scoring the file as imported|Comparing records/);
+
+      latest().finish();
+      expect(screen.queryByRole('heading', { name: /Analysing/ })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Apply 4 safe fixes/ })).toBeEnabled();
+    });
+
+    it('keeps the audit log usable during a run', async () => {
+      const user = await importLarge();
+      await user.click(screen.getByRole('button', { name: /Audit log/ }));
+      expect(screen.getByText(/Imported 3 records/)).toBeInTheDocument();
+    });
+
+    it('cancels a run when the reviewer undoes, and shows results for the undone state', async () => {
+      const user = await importLarge();
+      latest().finish();
+      await user.click(screen.getByRole('button', { name: /Apply 4 safe fixes/ }));
+      const afterFixes = latest();
+      expect(screen.getByRole('heading', { name: 'Analysing 3 records…' })).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: /^Undo: Applied 4/ }));
+      expect(afterFixes.terminated).toBe(true);
+      latest().finish();
+      expect(screen.getByRole('button', { name: /Apply 4 safe fixes/ })).toBeEnabled();
+    });
+
+    it('waits for the preview before a rule change can be applied', async () => {
+      const user = await importLarge();
+      latest().finish();
+      await user.click(screen.getByRole('button', { name: 'Change rules' }));
+      await user.click(screen.getByRole('checkbox', { name: 'Run rule: Email address is not valid' }));
+
+      const previewBox = screen.getByRole('region', { name: 'Preview' });
+      expect(previewBox).toHaveTextContent('Updating the preview');
+      expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
+
+      latest().finish();
+      expect(previewBox).toHaveTextContent(/Issues: \d+ → \d+/);
+      expect(screen.getByRole('button', { name: 'Apply changes' })).toBeEnabled();
+    });
   });
 });

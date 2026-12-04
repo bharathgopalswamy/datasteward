@@ -29,7 +29,7 @@ const isUsable: Partial<Record<ContactField, (v: string) => boolean>> = {
  */
 export function proposeMerge(records: ContactRecord[]): FieldChoice[] {
   if (records.length < 2) throw new Error('A merge needs at least two records.');
-  const newestFirst = [...records].sort((a, b) => timestamp(b) - timestamp(a) || a.id.localeCompare(b.id));
+  const newestFirst = [...records].sort((a, b) => timestamp(b) - timestamp(a) || compareIds(a.id, b.id));
 
   return CONTACT_FIELDS.map((field): FieldChoice => {
     const filled = newestFirst.filter((r) => r[field].trim() !== '');
@@ -50,8 +50,15 @@ export function proposeMerge(records: ContactRecord[]): FieldChoice[] {
   });
 }
 
+/**
+ * Orders record IDs by their number, not as text: R9999 comes before R10000.
+ * (A plain sort puts "R10000" first, which picked the wrong survivor in files
+ * with 10,000 or more rows.)
+ */
+export const compareIds = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true });
+
 /** The record that keeps its ID after a merge: the oldest (first imported) one. */
-export const survivorId = (ids: string[]) => [...ids].sort()[0];
+export const survivorId = (ids: string[]) => [...ids].sort(compareIds)[0];
 
 export function buildMergedRecord(ids: string[], choices: FieldChoice[]): ContactRecord {
   const merged = { id: survivorId(ids) } as ContactRecord;

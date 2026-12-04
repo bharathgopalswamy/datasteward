@@ -12,3 +12,4 @@ export * from './batchMerge';
 export * from './store';
 export * from './exporters';
 export * from './demoData';
+export * from './analysis';

@@ -4,6 +4,54 @@ What changed, why, and what to understand about it. Each entry ends with intervi
 
 ---
 
+## 2026-12-04 — v0.2: large files analysed in a Web Worker
+
+### What changed
+
+| Area | What | Files |
+|---|---|---|
+| Core | `analyze(input, onProgress)`: issues, quality report, import-time score and duplicate groups in one function with step-by-step progress. `handleAnalysisRequest(request, post)`: what the worker does with one message (result or error, tagged with the request id). `findDuplicatePairs` takes an optional `onProgress(done, total)` | `core/analysis.ts`, `core/duplicates.ts` |
+| Worker | Three-line worker entry that connects `onmessage` to `handleAnalysisRequest`; Vite bundles it as its own file (`analysis.worker-*.js`, 12 kB) | `analysis.worker.ts` |
+| Hook | `useAnalysis`: under 10,000 rows runs `analyze` directly; from 10,000 rows starts a worker, reports progress, terminates the worker when the input changes or the component unmounts, ignores answers with an old id, and falls back to the main thread if the worker fails | `useAnalysis.ts` |
+| UI | Progress panel ("Analysing 28,006 records… Comparing records for duplicates. 21%") in place of Overview/Issues/Duplicates/Export while a run is pending; tab counts show "…". Rules and Audit log stay usable. The Rules preview runs through the same hook, and **Apply changes** waits for the preview. **Load large demo (~28,000 records)** button on the import screen | `components/AnalysisStatus.tsx`, `App.tsx`, `components/RulesPanel.tsx`, `components/ImportPanel.tsx`, `index.css` |
+| Bug fix | Record IDs were sorted as text, so in files with 10,000+ rows `R10000` sorted before `R9999` and a merge kept the newer record's ID instead of the first-imported one. New `compareIds` orders by number; used for the survivor, group order and tie-breaks | `core/merge.ts`, `core/duplicates.ts` |
+| Tests | +24 (151 total): `analyze` matches the separate steps, baseline score, dismissed pairs, progress order, structured clone, errors; worker protocol; IDs past R9999 through a real batch merge; hook with a fake worker (7); App large-file flow (4) | `core/__tests__/analysis.test.ts`, `__tests__/useAnalysis.test.tsx`, `__tests__/App.test.tsx`, `test/fakeWorker.ts` |
+| Docs | README (feature, screenshots 13–14, tests, structure, limitations), ARCHITECTURE (sequence diagram, *Large files* section, 4 decisions) | `README.md`, `docs/ARCHITECTURE.md` |
+
+### Key concepts
+
+**Why a worker at all.** JavaScript in a page runs on one main thread, which also handles clicks, scrolling and drawing. While a long function runs, nothing else happens: the page freezes. Duplicate detection on 28,006 rows takes several seconds. A Web Worker is a second thread with no access to the page; you send it data with `postMessage` and it sends results back the same way. The page keeps drawing while the worker works.
+
+**Why only from 10,000 rows.** Measured on generated files (Node 22): duplicate detection ~0.9 s at 11,206 rows and ~3.9 s at 28,006 rows; validation ~0.1 s. The demo's 454 rows take ~10 ms, so a loading state there would only flicker. Below the threshold nothing changed.
+
+**Same code in both places.** The worker file only forwards messages; the logic is `handleAnalysisRequest` in `src/core`, which has no browser APIs. Tests use a `FakeWorker` that calls the same function when the test says so, which lets a test look at the page "mid-run" without timing tricks.
+
+**Cancelling.** If the reviewer clicks Undo while the worker is still comparing, the old answer is useless. The hook's effect cleanup calls `worker.terminate()`, which stops the thread at once, and a new worker starts for the new input. Each request also carries an id, and an answer with an old id is ignored: two independent guards against showing stale results.
+
+**Not showing stale results.** While a run is pending the result tabs show the progress panel instead of the previous results. Otherwise someone could click "Apply 4 safe fixes" based on issues computed before their last change.
+
+**The ID bug the big file exposed.** IDs are `R0001`…`R9999`, then `R10000`. A plain `sort()` compares text, character by character, so `"R10000" < "R9999"` (because `1 < 9`). The survivor of a merge is "the oldest record", picked as the first ID after sorting, so it was wrong for any group spanning row 9,999 and row 10,000+. `localeCompare(b, 'en', { numeric: true })` compares the digits as numbers.
+
+### Verified
+
+- `npm run lint` ✅ · `npm run typecheck` ✅ · `npm test` 151/151 ✅ (core coverage ~97 % statements, `analysis.ts` 100 %) · `npm run build` ✅ (worker emitted as its own chunk).
+- Chromium (Playwright) on the production build (`vite preview`), 1280 px:
+  - **Load large demo** (28,006 records) and a 4.2 MB generated CSV uploaded through the file input: progress panel shown, Audit log opened mid-run in 44–72 ms, results after ~5 s, no console errors.
+  - Longest gap between animation frames: **100–167 ms with the worker** vs **4,600 ms** for the same CSV with `Worker` removed from the page (main-thread fallback). Counts were identical either way (13,616 issues, 2,805 groups for the uploaded file).
+  - Apply safe fixes → worker re-runs (13,385 → 2,563 issues on the large demo) → Undo → back to 13,385.
+  - 390 px: no horizontal scroll; Rules tab: "Updating the preview… 0%" with **Apply changes** disabled, then "Issues: 13385 → 12983", Apply enabled.
+
+### Interview practice
+
+1. Why does a long-running function freeze a web page, and how does a Web Worker help? What can't a worker do?
+2. How do you cancel work that is already running in a worker, and why did you choose `terminate()` over a cancel message?
+3. Why does the UI hide the previous results while a new analysis is running instead of showing them?
+4. How did you test worker code without a real browser worker?
+5. Why did `["R9999", "R10000"].sort()` give the wrong order, and what was the impact on merges?
+6. Why is the worker only used from 10,000 rows? How did you pick the number?
+
+---
+
 ## 2026-12-03 — v0.2: "merge all likely groups" with a review step
 
 ### What changed

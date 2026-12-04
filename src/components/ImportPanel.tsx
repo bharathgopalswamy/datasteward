@@ -7,6 +7,7 @@ interface Props {
 }
 
 const MAX_BYTES = 5 * 1024 * 1024;
+const LARGE_DEMO_PEOPLE = 25_000;
 
 export function ImportPanel({ onImport }: Props) {
   const [error, setError] = useState('');
@@ -30,6 +31,9 @@ export function ImportPanel({ onImport }: Props) {
   };
 
   const loadDemo = () => onImport('demo-admissions-inquiries.csv', generateDemoRecords(), []);
+  // Same generator, 25,000 people: large enough that the analysis runs in a background worker.
+  const loadLargeDemo = () =>
+    onImport('demo-large-admissions-inquiries.csv', generateDemoRecords({ people: LARGE_DEMO_PEOPLE }), []);
 
   const downloadSample = () => {
     const records = generateDemoRecords();
@@ -83,8 +87,15 @@ export function ImportPanel({ onImport }: Props) {
           <button type="button" className="btn" onClick={downloadSample}>
             Download sample CSV
           </button>
+          <button type="button" className="btn" onClick={loadLargeDemo}>
+            Load large demo (~28,000 records)
+          </button>
         </div>
-        <p className="small muted">The demo is fictional admissions-inquiry data: ~450 records with typical formatting errors and duplicates.</p>
+        <p className="small muted">
+          The demo is fictional admissions-inquiry data: ~450 records with typical formatting errors and duplicates. The
+          large demo uses the same generator at 25,000 people to show how files of 10,000+ rows are analysed in the
+          background.
+        </p>
       </div>
 
       <aside className="panel import-steps">
