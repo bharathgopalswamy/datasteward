@@ -8,14 +8,12 @@ import {
   RULES,
   RULE_IDS,
   diffProfiles,
-  findDuplicatePairs,
-  groupPairs,
   nicknameLines,
   parseNicknameLines,
   parseProfile,
   profileErrors,
   serializeProfile,
-  validateAll,
+  type AnalysisResult,
   type ContactField,
   type ContactRecord,
   type RuleId,
@@ -23,13 +21,17 @@ import {
   type Severity,
 } from '../core';
 import { downloadText } from '../download';
+import { useAnalysis, type AnalysisOptions } from '../useAnalysis';
 
 interface Props {
   /** The profile in effect. The panel edits a copy and only changes this through `onApply`. */
   profile: RuleProfile;
   records: ContactRecord[];
-  dismissed: ReadonlySet<string>;
+  dismissedPairs: readonly string[];
   referenceDate: Date;
+  /** Analysis with the profile in effect (null while a large file is still being analysed). */
+  current: AnalysisResult | null;
+  analysisOptions?: AnalysisOptions;
   onApply: (profile: RuleProfile) => void;
 }
 
@@ -41,9 +43,7 @@ interface Preview {
   byRule: Map<string, number>;
 }
 
-function preview(records: ContactRecord[], dismissed: ReadonlySet<string>, referenceDate: Date, profile: RuleProfile): Preview {
-  const issues = validateAll(records, referenceDate, profile);
-  const groups = groupPairs(findDuplicatePairs(records, dismissed, profile));
+function summarize({ issues, groups }: AnalysisResult): Preview {
   const byRule = new Map<string, number>();
   for (const i of issues) byRule.set(i.rule, (byRule.get(i.rule) ?? 0) + 1);
   return {
@@ -57,7 +57,7 @@ function preview(records: ContactRecord[], dismissed: ReadonlySet<string>, refer
 
 const fileSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'profile';
 
-export function RulesPanel({ profile, records, dismissed, referenceDate, onApply }: Props) {
+export function RulesPanel({ profile, records, dismissedPairs, referenceDate, current: currentResult, analysisOptions, onApply }: Props) {
   const [draft, setDraft] = useState<RuleProfile>(() => structuredClone(profile));
   const [nickText, setNickText] = useState(() => nicknameLines(profile.nicknames));
   const [fileMessage, setFileMessage] = useState<{ tone: 'info' | 'error'; lines: string[] } | null>(null);
@@ -67,11 +67,16 @@ export function RulesPanel({ profile, records, dismissed, referenceDate, onApply
   const errors = useMemo(() => [...nickParse.errors, ...profileErrors(candidate)], [nickParse, candidate]);
   const changes = useMemo(() => diffProfiles(profile, candidate), [profile, candidate]);
 
-  const current = useMemo(() => preview(records, dismissed, referenceDate, profile), [records, dismissed, referenceDate, profile]);
+  // The profile in effect was already analysed by the app; only the draft needs a run of its own
+  // (in a worker for large files, like the main analysis).
+  const current = useMemo(() => (currentResult ? summarize(currentResult) : null), [currentResult]);
+  const valid = errors.length === 0;
+  const draftRun = useAnalysis(valid && changes.length > 0 ? { records, dismissedPairs, profile: candidate, referenceDate } : null, analysisOptions);
   const next = useMemo(
-    () => (errors.length ? null : preview(records, dismissed, referenceDate, candidate)),
-    [errors, records, dismissed, referenceDate, candidate]
+    () => (!valid ? null : changes.length === 0 ? current : draftRun.result ? summarize(draftRun.result) : null),
+    [valid, changes, current, draftRun.result]
   );
+  const previewPending = valid && !next;
 
   const setRule = (id: RuleId, patch: Partial<{ enabled: boolean; severity: Severity }>) =>
     setDraft((d) => ({ ...d, rules: { ...d.rules, [id]: { ...d.rules[id], ...patch } } }));
@@ -156,10 +161,14 @@ export function RulesPanel({ profile, records, dismissed, referenceDate, onApply
                 <li key={e}>{e}</li>
               ))}
             </ul>
-          ) : (
+          ) : current && next ? (
             <p className="muted">
-              Issues: {current.issues} → <strong>{next!.issues}</strong> ({current.errors} → {next!.errors} errors) · Duplicate groups:{' '}
-              {current.groups} → <strong>{next!.groups}</strong> ({current.likely} → {next!.likely} likely)
+              Issues: {current.issues} → <strong>{next.issues}</strong> ({current.errors} → {next.errors} errors) · Duplicate groups:{' '}
+              {current.groups} → <strong>{next.groups}</strong> ({current.likely} → {next.likely} likely)
+            </p>
+          ) : (
+            <p className="muted" role="status">
+              Updating the preview… {draftRun.progress ? `${draftRun.progress.percent}%` : ''}
             </p>
           )}
         </div>
@@ -170,7 +179,8 @@ export function RulesPanel({ profile, records, dismissed, referenceDate, onApply
           <button
             type="button"
             className="btn btn-primary"
-            disabled={!changes.length || errors.length > 0}
+            // A change is only applied after its effect has been shown.
+            disabled={!changes.length || !valid || previewPending}
             onClick={() => onApply(candidate)}
           >
             Apply changes
@@ -219,8 +229,8 @@ export function RulesPanel({ profile, records, dismissed, referenceDate, onApply
                         <option value="warning">warning</option>
                       </select>
                     </td>
-                    <td className="num">{current.byRule.get(id) ?? 0}</td>
-                    <td className="num">{next ? (next.byRule.get(id) ?? 0) : '—'}</td>
+                    <td className="num">{current ? (current.byRule.get(id) ?? 0) : '…'}</td>
+                    <td className="num">{next ? (next.byRule.get(id) ?? 0) : valid ? '…' : '—'}</td>
                   </tr>
                 );
               })}

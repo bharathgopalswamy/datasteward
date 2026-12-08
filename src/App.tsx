@@ -1,18 +1,16 @@
-import { useEffect, useMemo, useReducer, useState } from 'react';
+import { useEffect, useReducer, useState } from 'react';
 import {
-  buildQualityReport,
-  findDuplicatePairs,
-  groupPairs,
   initialState,
   lastUndoable,
   reducer,
   serializeProfile,
-  validateAll,
   type ContactField,
   type ContactRecord,
   type DuplicateGroup,
   type FieldChoice,
+  type Issue,
 } from './core';
+import { AnalysisStatus } from './components/AnalysisStatus';
 import { AuditPanel } from './components/AuditPanel';
 import { DuplicatesPanel } from './components/DuplicatesPanel';
 import { ExportPanel } from './components/ExportPanel';
@@ -20,15 +18,23 @@ import { ImportPanel } from './components/ImportPanel';
 import { IssuesPanel } from './components/IssuesPanel';
 import { OverviewPanel } from './components/OverviewPanel';
 import { RulesPanel } from './components/RulesPanel';
+import { useAnalysis, type AnalysisOptions } from './useAnalysis';
 
 type Tab = 'overview' | 'issues' | 'duplicates' | 'rules' | 'audit' | 'export';
 
 interface Props {
   /** Injected so tests (and screenshots) get the same results every day. */
   now?: () => Date;
+  /** When to use a Web Worker and how to create it (tests pass a fake worker). */
+  analysisOptions?: AnalysisOptions;
 }
 
-export default function App({ now = () => new Date() }: Props) {
+const NO_ISSUES: Issue[] = [];
+const NO_GROUPS: DuplicateGroup[] = [];
+/** Tabs that show analysis results; they wait for a background run to finish. */
+const RESULT_TABS: readonly Tab[] = ['overview', 'issues', 'duplicates', 'export'];
+
+export default function App({ now = () => new Date(), analysisOptions }: Props) {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [tab, setTab] = useState<Tab>('overview');
   const [rule, setRule] = useState('all');
@@ -36,18 +42,17 @@ export default function App({ now = () => new Date() }: Props) {
   const [referenceDate] = useState(now);
 
   const { profile } = state;
-  const issues = useMemo(() => validateAll(state.records, referenceDate, profile), [state.records, referenceDate, profile]);
-  const report = useMemo(() => buildQualityReport(state.records, issues), [state.records, issues]);
-  // The import-time score is recalculated with the current profile, so "since import" compares like with like.
-  const initialScore = useMemo(
-    () => buildQualityReport(state.original, validateAll(state.original, referenceDate, profile)).averageScore,
-    [state.original, referenceDate, profile]
+  // Validation, quality report and duplicate groups. Files of 10,000+ rows are
+  // analysed in a Web Worker so the page keeps responding (see useAnalysis.ts).
+  const analysis = useAnalysis(
+    { records: state.records, original: state.original, dismissedPairs: state.dismissedPairs, profile, referenceDate },
+    analysisOptions
   );
-  const dismissed = useMemo(() => new Set(state.dismissedPairs), [state.dismissedPairs]);
-  const groups = useMemo(
-    () => groupPairs(findDuplicatePairs(state.records, dismissed, profile)),
-    [state.records, dismissed, profile]
-  );
+  const busy = !analysis.result;
+  const issues = analysis.result?.issues ?? NO_ISSUES;
+  const groups = analysis.result?.groups ?? NO_GROUPS;
+  const report = analysis.result?.report;
+  const initialScore = analysis.result?.initialScore ?? 0;
 
   const at = () => now().toISOString();
   const hasData = state.records.length > 0 || state.audit.length > 0;
@@ -75,10 +80,10 @@ export default function App({ now = () => new Date() }: Props) {
     setRule('all');
   };
 
-  const tabs: { id: Tab; label: string; count?: number }[] = [
+  const tabs: { id: Tab; label: string; count?: number | string }[] = [
     { id: 'overview', label: 'Overview' },
-    { id: 'issues', label: 'Issues', count: issues.length },
-    { id: 'duplicates', label: 'Duplicates', count: groups.length },
+    { id: 'issues', label: 'Issues', count: busy ? '…' : issues.length },
+    { id: 'duplicates', label: 'Duplicates', count: busy ? '…' : groups.length },
     { id: 'rules', label: 'Rules' },
     { id: 'audit', label: 'Audit log', count: state.audit.length },
     { id: 'export', label: 'Export' },
@@ -122,6 +127,12 @@ export default function App({ now = () => new Date() }: Props) {
             {notes.map((n) => (
               <p key={n} className="alert">{n}</p>
             ))}
+            {analysis.workerError && (
+              <p className="alert">
+                Background processing is not available ({analysis.workerError}), so the file was analysed on the page
+                itself. Results are the same; the page may pause while large files are checked.
+              </p>
+            )}
             <nav className="tabs" aria-label="Sections">
               {tabs.map((t) => (
                 <button
@@ -137,7 +148,10 @@ export default function App({ now = () => new Date() }: Props) {
               ))}
             </nav>
 
-            {tab === 'overview' && (
+            {busy && RESULT_TABS.includes(tab) && (
+              <AnalysisStatus progress={analysis.progress ?? { stage: 'validate', label: 'Starting', percent: 0 }} records={state.records.length} />
+            )}
+            {tab === 'overview' && report && (
               <OverviewPanel
                 report={report}
                 initialScore={initialScore}
@@ -148,7 +162,7 @@ export default function App({ now = () => new Date() }: Props) {
                 onOpen={(next, nextRule) => { setTab(next); if (nextRule) setRule(nextRule); }}
               />
             )}
-            {tab === 'issues' && (
+            {tab === 'issues' && !busy && (
               <IssuesPanel
                 records={state.records}
                 issues={issues}
@@ -157,7 +171,7 @@ export default function App({ now = () => new Date() }: Props) {
                 onEdit={(recordId: string, field: ContactField, value: string) => dispatch({ type: 'editField', recordId, field, value, at: at() })}
               />
             )}
-            {tab === 'duplicates' && (
+            {tab === 'duplicates' && !busy && (
               <DuplicatesPanel
                 records={state.records}
                 groups={groups}
@@ -172,13 +186,15 @@ export default function App({ now = () => new Date() }: Props) {
                 key={serializeProfile(profile)}
                 profile={profile}
                 records={state.records}
-                dismissed={dismissed}
+                dismissedPairs={state.dismissedPairs}
                 referenceDate={referenceDate}
+                current={analysis.result}
+                analysisOptions={analysisOptions}
                 onApply={(next) => dispatch({ type: 'setProfile', profile: next, at: at() })}
               />
             )}
             {tab === 'audit' && <AuditPanel audit={state.audit} />}
-            {tab === 'export' && (
+            {tab === 'export' && report && (
               <ExportPanel
                 fileName={state.fileName}
                 records={state.records}

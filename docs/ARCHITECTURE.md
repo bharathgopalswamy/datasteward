@@ -1,6 +1,6 @@
 # Architecture
 
-DataSteward is a single-page React application with no backend. All business logic lives in `src/core` as plain TypeScript functions with no React imports, so it is unit-tested directly and could be moved to a Node service or Web Worker unchanged. React components only display state and dispatch actions.
+DataSteward is a single-page React application with no backend. All business logic lives in `src/core` as plain TypeScript functions with no React imports, so it is unit-tested directly and runs unchanged in a Web Worker for large files (and could move to a Node service the same way). React components only display state and dispatch actions.
 
 ## Overview
 
@@ -33,12 +33,40 @@ flowchart LR
 
 1. **Import** — `parseCsv` turns text into rows (RFC 4180: quoted commas, doubled quotes, line breaks inside quotes, CRLF/LF, Excel BOM; an unclosed quote is rejected rather than guessed). `rowsToRecords` maps headers to the 12 known fields using a synonym list and gives each row a stable ID (`R0001`…).
 2. **State** — `useReducer(reducer)` holds the current records, the untouched imported records (for the "since import" score), dismissed duplicate pairs, the audit log, the undo stack and the active rule profile.
-3. **Derived data** — on every change `App` recomputes, with `useMemo`: issues (`validateAll(records, date, profile)`), the quality report, and duplicate groups (`findDuplicatePairs(records, dismissed, profile)`). The import-time score is recomputed with the current profile too, so "since import" always compares like with like. Nothing derived is stored, so it can never be out of date.
+3. **Derived data** — on every change `App` recomputes, through `useAnalysis`: issues (`validateAll(records, date, profile)`), the quality report, and duplicate groups (`findDuplicatePairs(records, dismissed, profile)`), all in one function, `analyze` in `core/analysis.ts`. The import-time score is recomputed with the current profile too, so "since import" always compares like with like. Nothing derived is stored, so it can never be out of date. For files under 10,000 rows `analyze` runs directly (memoised); for larger ones it runs in a Web Worker (see *Large files* below).
 4. **Actions** — `import`, `applyFixes`, `editField`, `merge`, `mergeBatch`, `dismissPairs`, `setProfile`, `undo`, `reset`. Each returns a new state and appends an audit entry with field-level before/after values. Actions that would change nothing return the same state object (no empty audit entries and no undo step). "Not the same person" on a group is one `dismissPairs` action, so it is one audit entry and one undo step.
 5. **Rule profile** — the Rules tab edits a *draft* copy of the profile and previews its effect (issue and duplicate counts, per-rule counts) by running the same core functions on the draft. Nothing changes until **Apply**, which dispatches one `setProfile` action. The reducer computes `diffProfiles(old, new)`; no differences → no change, otherwise it appends a `profile` audit entry whose `settings` list each changed setting (`Rule: whitespace`, `on, warning` → `off`). The profile survives a new import and "Start over" because it is configuration, not data; the import entry records which profile was in effect.
 6. **Undo** — the exported `reducer` wraps the internal `apply` function. When an undoable action (`applyFixes`, `editField`, `merge`, `mergeBatch`, `dismissPairs`, `setProfile`) actually changes state, it pushes an `UndoStep` — the `records`, `dismissedPairs` and `profile` *before* the change plus the ID of the audit entry it produced. `undo` pops the newest step, restores those two values and **appends** an `undo` audit entry (`undoes: <id>`, reversed field changes, restored record IDs). The audit log is never edited; the Audit panel derives "Undone by #N" from the `undoes` links. At most 50 steps are kept; `import` and `reset` clear the stack.
 7. **Batch merge** — `planBatchMerge(groups, records)` picks the "likely" groups whose records are all joined by likely pairs (`isLikelyConnected`: a breadth-first walk over likely pairs only) and proposes each merge with `proposeMerge`. For each it lists *conflicts*: fields where the records disagree and the value was chosen only because it is newest (`updatedAt` and `source` are excluded — newest is correct for them by definition). `BatchMergeReview` shows the list; the reviewer unticks groups and confirms. That dispatches **one** `mergeBatch` action. The reducer applies the merges in order on a working copy; if any group refers to a missing record or two groups share a record, it returns the old state unchanged (all or nothing). It writes one `batch-merge` audit entry (summary names the first five merges, `recordIds` holds all of them, each change's `source` is prefixed with the surviving ID: `R0226 ← R0300 (most recently updated)`) and, through the same wrapper, one undo step.
 8. **Export** — `recordsToCsv` and `auditToCsv` produce CSV with formula-injection protection; the browser downloads them via a Blob URL.
+
+## Large files (Web Worker)
+
+```mermaid
+sequenceDiagram
+  participant App as App / RulesPanel
+  participant Hook as useAnalysis
+  participant W as analysis.worker.ts
+  App->>Hook: records, original, dismissedPairs, profile, date
+  alt fewer than 10,000 rows
+    Hook->>Hook: analyze(input) (useMemo)
+  else 10,000+ rows
+    Hook->>W: new Worker · postMessage({ id, input })
+    W-->>Hook: { id, progress } (whole-percent steps)
+    Hook-->>App: pending + progress → AnalysisStatus panel
+    W-->>Hook: { id, result }
+    Hook->>W: terminate()
+    Hook-->>App: result
+  end
+  Note over Hook,W: input changes mid-run → terminate() the old worker, start a new one;<br/>messages with an old id are ignored
+```
+
+- **One function, two places to run it.** `analyze(input, onProgress)` and `handleAnalysisRequest(request, post)` live in `core/analysis.ts` with no browser APIs. The worker file is three lines that connect `onmessage` to `handleAnalysisRequest`. Tests run the same function through a fake worker, so what is tested is what the worker runs.
+- **Plain-data contract.** The input and result are structured-clone safe: the reference date is an ISO string, dismissed pairs an array; the report's `Map` of scores is cloned natively.
+- **Progress.** `findDuplicatePairs` takes an optional `onProgress(done, total)` called every 250 blocks. `analyze` maps each step to a range (validation 0–10 %, baseline score 10–15 %, duplicates 15–99 %, done 100 %) and only reports whole-percent increases, so the worker posts at most ~100 messages.
+- **Cancellation.** Each input gets a new worker. When the input changes (undo, a fix, another rule draft) the effect's cleanup calls `terminate()`, which stops the work immediately; the worker never has to check a "cancelled" flag. Request ids are a second guard: an answer for an older id is ignored.
+- **What waits.** While a run is pending, the Overview, Issues, Duplicates and Export tabs show the progress panel instead of results, and tab counts show "…", so no action (apply fixes, merge) can use results from before the last change. Rules and Audit log stay usable; Undo stays enabled. The rule-preview draft runs through the same hook, and **Apply changes** stays disabled until its preview is shown.
+- **Fallback.** If a worker can't be created (no `Worker`, e.g. jsdom) the analysis runs on the main thread. If a worker fails (`onerror` or an error message), the hook records the error, shows a notice and falls back to the main thread with the same results.
 
 ## Components
 
@@ -57,7 +85,10 @@ flowchart LR
 | Core | `store.ts` | Reducer and audit log |
 | Core | `exporters.ts` | Clean-records and audit CSV |
 | Core | `demoData.ts` | Seeded generator of fictional inquiries with realistic defects and duplicates |
-| UI | `components/*` | One component per tab; `DuplicatesPanel` contains the `MergeEditor` and opens `BatchMergeReview`; `RulesPanel` holds the draft profile and preview |
+| Core | `analysis.ts` | `analyze` (issues, report, baseline score, duplicate groups, progress) and the worker message protocol |
+| App | `analysis.worker.ts` | Web Worker entry point |
+| App | `useAnalysis.ts` | Chooses main thread or worker, tracks progress, cancels stale runs, falls back on worker errors |
+| UI | `components/*` | One component per tab; `DuplicatesPanel` contains the `MergeEditor` and opens `BatchMergeReview`; `RulesPanel` holds the draft profile and preview; `AnalysisStatus` is the progress panel |
 
 ## Data model
 
@@ -119,7 +150,10 @@ For each field: ignore empty values; for email, phone and date of birth prefer v
 | Only formatting is auto-fixed | `03/04/2001` could be March or April; a postal code from another province could be a typo in either field. Guessing silently corrupts data, so those wait for a person. |
 | Explainable scores | Every duplicate shows its reasons and every merge value shows its rule — a data steward must be able to justify a merge. |
 | Blocking + cap on block size | Keeps comparisons near-linear; avoids one shared value creating thousands of pairs. |
-| Keep the oldest ID on merge | External systems usually reference the first ID created. |
+| Keep the oldest ID on merge | External systems usually reference the first ID created. IDs are compared by number (`compareIds`), so R9999 is older than R10000. |
+| Worker only from 10,000 rows | Below that the analysis takes well under a second and a loading state would only add flicker. Measured on generated files: duplicate detection ~0.9 s at 11,000 rows and ~3.9 s at 28,000 rows (Node 22); in Chromium on the 28,006-row file the page froze for 4.6 s without the worker and the longest frame gap was 100–170 ms with it. |
+| Cancel by terminating the worker | Simpler and more reliable than a cancel message the worker would have to check between steps; starting a new worker costs milliseconds next to a multi-second analysis. |
+| Hide results while a run is pending | Showing the previous results would let someone apply fixes or merge groups computed before their last change. |
 | Rule profile is data (JSON), not code | A team can agree on settings, share a file and see exactly what differs. It cannot run code, so importing someone's file is safe. |
 | Imported profiles are validated, not trusted | Wrong types, unknown rules and impossible combinations (likely < possible, min age ≥ max age) are reported line by line and nothing is applied; missing keys fall back to defaults so short or older files still load. |
 | Preview before apply | Turning a rule off or lowering a threshold changes hundreds of results at once. Showing "236 → 225 issues" first, and applying as one audited, undoable step, keeps that decision deliberate. |
@@ -134,11 +168,12 @@ For each field: ignore empty values; for email, phone and date of birth prefer v
 | Suite | Environment | Covers |
 |---|---|---|
 | `src/core/__tests__` | Vitest (jsdom) | Parsing, mapping, normalisation, rules, scores, similarity, duplicates, survivorship, batch-merge planning, reducer + audit, exports, demo data |
-| `src/__tests__/App.test.tsx` | React Testing Library | End-to-end user flows with a fixed clock |
+| `src/__tests__/App.test.tsx` | React Testing Library | End-to-end user flows with a fixed clock, including the large-file flow with a fake worker |
+| `src/__tests__/useAnalysis.test.tsx` | React Testing Library (`renderHook`) | Main thread vs worker, progress, cancellation of stale runs, unmount, fallback on worker errors |
 
 ## Possible next steps
 
-- Web Worker for files over ~10,000 rows.
 - Redo (currently an undo is final; the change can be made again by hand).
 - Field-level confidence on merges.
-- Playwright smoke test in CI against the production build.
+- Playwright smoke test in CI against the production build (including the large demo, to check the worker bundle in a real browser).
+- Parse very large CSV files in the worker too (parsing 4 MB currently runs on the main thread).
