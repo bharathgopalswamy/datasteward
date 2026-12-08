@@ -54,6 +54,10 @@ It was built around a real problem in admissions work: the same prospective stud
 |---|---|
 | ![Progress panel "Analysing 28,006 records…, Comparing records for duplicates, 21%" while the tabs stay usable](docs/screenshots/13-large-file-progress.png) | ![Overview of 28,006 records: 13,385 issues and 2,790 duplicate groups](docs/screenshots/14-large-file-overview.png) |
 
+| Issues tab on a phone (390 px): the table scrolls inside its box, the page does not |
+|---|
+| <img src="docs/screenshots/15-mobile-issues.png" alt="Issues tab at phone width with the filters fitting the screen and the issue table cut off at the panel edge" width="300"> |
+
 Screenshots use the built-in demo dataset: ~450 **fictional** admissions inquiries generated from a fixed seed, with reserved `example.com` / `example.ca` emails and 555-01xx phone numbers.
 
 ## How the matching works (short version)
@@ -79,7 +83,8 @@ npm run dev        # http://localhost:5173 — click "Load demo dataset"
 | Command | What it does |
 |---|---|
 | `npm run dev` | Development server |
-| `npm test` | All tests (Vitest + React Testing Library) |
+| `npm test` | Unit and component tests (Vitest + React Testing Library) |
+| `npm run test:e2e` | Browser smoke tests (Playwright, Chromium) against the production build; run `npx playwright install chromium` once first |
 | `npm run test:coverage` | Tests with coverage |
 | `npm run lint` | oxlint |
 | `npm run typecheck` | TypeScript strict mode |
@@ -107,17 +112,19 @@ Any setting left out keeps its default, so a short hand-written file works. **Ex
 
 ## Testing
 
-151 tests:
+151 unit/component tests and 10 browser smoke tests:
 
 - **Domain logic (`src/core`, ~98 % statement coverage):** CSV parsing edge cases and injection protection, header mapping, every normalisation and validation rule (including ambiguous dates and postal/province mismatches), the quality score, Jaro–Winkler and Soundex, duplicate scoring (nicknames, swapped names, family members, conflicting birth dates), blocking, grouping, survivorship rules, every reducer action and its audit entry, undo (fixes, merges, dismissals, multiple steps, the 50-step limit, history cleared on import), rule profiles (disabled rules, severity overrides, required fields, age range, thresholds, team nicknames, JSON import validation and round-trip, setting-by-setting diff, apply/undo in the reducer, kept across imports), batch merge (which groups qualify, values to check, all-or-nothing, one undo step, audit summary and CSV, the whole demo dataset), CSV exports, the demo generator (deterministic, fictional-only values), the analysis used by the worker (same results as calling each step, progress only going up, results that survive a structured clone, errors posted instead of thrown) and record IDs past R9999 (ordered by number, so a merge keeps the first-imported record).
 - **UI (`src/__tests__`):** import (valid file, unreadable file), safe fixes, inline edit of an issue, merging, overriding a survivor value, dismissing a false match, undo from the button and with Ctrl+Z (and Ctrl+Z left alone while typing), previewing/applying/undoing a rule change, invalid settings blocked, importing good and bad profile files, reviewing and confirming a batch merge (unticking groups, then undoing it), cancelling the review, the demo dataset and starting over; and, with a fake worker that runs the real analysis code, the large-file flow: progress panel, audit log usable mid-run, a run cancelled by Undo, and a rule change that can't be applied until its preview has finished.
 - **Worker hook (`src/__tests__/useAnalysis.test.tsx`):** small files stay on the main thread, large files go to the worker and give the same result, stale runs are terminated and their answers ignored, the worker is stopped on unmount, and a worker that fails falls back to the main thread.
 
-GitHub Actions runs lint, type-check, tests with coverage and the build on every push and pull request.
+- **Browser smoke tests (`e2e/`, Playwright):** run in real Chromium against the **production build** (`vite build` + `vite preview`), so they check the files a user actually gets. Demo workflow (load, safe fixes and undo, batch merge with one group unticked and undo, CSV downloads), importing a file through the file picker (column mapping, ignored columns, formula-safe export, files that can't be imported), the large demo analysed by the **real** Web Worker (the unit tests use a fake one), and a 390 px phone screen where no tab may scroll sideways. Any console error or uncaught exception fails the test.
+
+GitHub Actions runs lint, type-check, tests with coverage and the build in one job, and the Playwright smoke tests in a second job, on every push and pull request. When the browser job fails, its report and traces are kept as a build artifact for 7 days.
 
 ## Tech stack
 
-React 19 · TypeScript (strict) · Vite · Vitest · React Testing Library · oxlint · GitHub Actions. No backend and no runtime dependencies besides React.
+React 19 · TypeScript (strict) · Vite · Vitest · React Testing Library · Playwright · oxlint · GitHub Actions. No backend and no runtime dependencies besides React.
 
 ## Project structure
 
@@ -143,6 +150,7 @@ src/
 ├── useAnalysis.ts        # Hook: main thread for small files, worker for 10,000+ rows, cancels stale runs
 ├── App.tsx               # State (useReducer) and derived data (useAnalysis)
 └── index.css
+e2e/                      # Playwright smoke tests (production build, real browser)
 docs/ARCHITECTURE.md · DEVLOG.md · docs/screenshots/
 ```
 

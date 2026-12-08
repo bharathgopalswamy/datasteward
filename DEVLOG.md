@@ -4,6 +4,47 @@ What changed, why, and what to understand about it. Each entry ends with intervi
 
 ---
 
+## 2026-12-08 — Browser smoke tests in CI (Playwright) + phone-width fix they found
+
+### What changed
+
+| Area | What | Files |
+|---|---|---|
+| Tests | 10 Playwright tests in real Chromium against the **production build** (`vite build` + `vite preview`): demo workflow (overview, safe fixes + undo, batch merge with one group unticked + undo, cleaned/audit CSV downloads, start over); file import through the file picker (column mapping, "Ignored columns: Notes", one duplicate group from two formatting variants, formula-safe export, headers-only and no-name-column files rejected with a message); large demo (~28,000 records) through the **real** Web Worker; every tab at 390 px with no sideways page scroll. A shared fixture fails any test that logs a console error or throws | `e2e/*.spec.ts`, `e2e/fixtures.ts`, `playwright.config.ts` |
+| CI | Second job `e2e`: installs Chromium, runs `npm run test:e2e`; on failure uploads the HTML report and traces (7 days) | `.github/workflows/ci.yml` |
+| Bug fix | On a phone the Issues tab made the whole page 878 px wide. Cause: the visually hidden "Actions" column header (`.sr-only`, `position: absolute`) escaped the table's scroll box because the box was not its containing block. `.table-wrap` now has `position: relative`. Also: the Rule filter select can no longer be wider than the screen | `src/index.css` |
+| Config | `npm run test:e2e`; Vitest only collects `src/**/*.test.ts(x)`; e2e code type-checked through its own `tsconfig.e2e.json`; Playwright output git-ignored | `package.json`, `vite.config.ts`, `tsconfig*.json`, `.gitignore` |
+| Docs | README (commands, testing, stack, structure, phone screenshot), ARCHITECTURE (testing levels), refreshed `01-import.png` (shows **Load large demo**), new `15-mobile-issues.png` | `README.md`, `docs/ARCHITECTURE.md`, `docs/screenshots/` |
+
+### Key concepts
+
+**Unit tests vs browser tests.** The 151 Vitest tests run in jsdom: a fake browser with a DOM but no layout and no Web Workers. They are fast and precise about business rules. They can't tell whether the page fits a phone or whether the worker file is in the build. Playwright drives a real Chromium, so it can. The browser tests are few and broad (one per user journey); the detailed rule checks stay in the unit tests.
+
+**Why test the production build.** `vite dev` serves source files one by one; `vite build` bundles, minifies and emits the worker as its own file (`analysis.worker-*.js`). A user only ever gets the build, so that is what the tests load. The large-file test listens for the browser's `worker` event and checks that the worker script actually started, and that the "Background processing is not available" fallback message never appears.
+
+**Stable assertions on generated data.** The demo comes from a fixed seed, so 454 records is stable. Counts that depend on today's date (age rules) are not hard-coded; the tests read them from the screen and check relationships instead: after merging *g* groups containing *r* records the file has 454 − (r − g) records; undo brings back 454.
+
+**The bug the phone test found.** An absolutely positioned element is placed relative to its nearest *positioned* ancestor. A scroll box (`overflow-x: auto`) only clips children whose containing block is inside it. The hidden "Actions" header had no positioned ancestor inside the table box, so it was laid out at the table's far right (x ≈ 870 px) and stretched the page. Adding `position: relative` to `.table-wrap` keeps it inside the scroll box. The test failed before the fix (488 px of overflow) and passes after.
+
+**Console errors fail the test.** A smoke test should catch a broken bundle even if the screen looks right, so a Playwright fixture records `console.error` and uncaught exceptions and asserts the list is empty after each test.
+
+### Verified
+
+- `npm run lint` ✅ · `npm run typecheck` ✅ (now includes `e2e/`) · `npm test` 151/151 ✅ · `npm run build` ✅
+- `CI=1 npx playwright test`: 10/10 ✅ in ~11 s (large demo ~4.3 s). The phone-width test failed before the CSS fix (Issues tab: 488 px wider than the screen) and passes after.
+- Measured at 390 px after the fix: page width 390 px on every tab; the issue table (895 px) scrolls inside its own box.
+
+### Interview practice
+
+1. What can a Playwright test catch that a React Testing Library test in jsdom cannot? Give two examples from this project.
+2. Why do the browser tests run against `vite build` + `vite preview` rather than the dev server?
+3. How do you keep end-to-end tests from breaking every time a validation rule changes?
+4. The page overflowed on phones because of a visually hidden table header. Explain why `position: relative` on the scroll container fixed it.
+5. Why does the test suite fail on any console error, even when the assertions pass?
+6. How would you debug a Playwright test that fails only in CI?
+
+---
+
 ## 2026-12-04 — v0.2: large files analysed in a Web Worker
 
 ### What changed
