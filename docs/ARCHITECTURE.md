@@ -170,10 +170,12 @@ For each field: ignore empty values; for email, phone and date of birth prefer v
 | `src/core/__tests__` | Vitest (jsdom) | Parsing, mapping, normalisation, rules, scores, similarity, duplicates, survivorship, batch-merge planning, reducer + audit, exports, demo data |
 | `src/__tests__/App.test.tsx` | React Testing Library | End-to-end user flows with a fixed clock, including the large-file flow with a fake worker |
 | `src/__tests__/useAnalysis.test.tsx` | React Testing Library (`renderHook`) | Main thread vs worker, progress, cancellation of stale runs, unmount, fallback on worker errors |
+| `e2e/*.spec.ts` | Playwright, Chromium, production build served by `vite preview` | Demo workflow, file import and export downloads, the large demo through the real worker bundle, phone-width layout; fails on any console error |
+
+The two levels catch different failures. jsdom has no layout engine and no Web Workers, so component tests cannot see a page that scrolls sideways on a phone or a worker file that the build forgot to emit. The browser tests are kept few and broad (one per user journey) and check outcomes that follow from the fixed demo seed (454 records, "records − groups" after a batch merge) rather than every number, so a rule change doesn't break them.
 
 ## Possible next steps
 
 - Redo (currently an undo is final; the change can be made again by hand).
 - Field-level confidence on merges.
-- Playwright smoke test in CI against the production build (including the large demo, to check the worker bundle in a real browser).
 - Parse very large CSV files in the worker too (parsing 4 MB currently runs on the main thread).

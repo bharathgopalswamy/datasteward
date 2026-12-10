@@ -8,5 +8,7 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
     css: false,
+    // e2e/ holds Playwright tests, run separately with `npm run test:e2e`.
+    include: ['src/**/*.test.{ts,tsx}'],
   },
 })
