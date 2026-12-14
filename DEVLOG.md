@@ -4,6 +4,51 @@ What changed, why, and what to understand about it. Each entry ends with intervi
 
 ---
 
+## 2026-12-14 — Large CSV files read in a Web Worker, as a stream (limit 5 MB → 20 MB)
+
+### What changed
+
+| Area | What | Files |
+|---|---|---|
+| Core | `CsvParser`: the RFC 4180 parser now accepts text in pieces and returns rows as they complete; a quote, doubled quote or CRLF split between pieces is handled. `parseCsv` uses it, so there is still one implementation | `core/csv.ts` |
+| Core | `importCsvFile` / `importCsvStream`: read a file's bytes as a stream, decode UTF-8 (a letter split between pieces is joined; a non-UTF-8 file is rejected with the Excel option to use), parse, build records + "Ignored columns" note, report progress (whole percents, bytes, rows). `handleImportRequest`: the worker protocol (id-tagged progress → result or error) | `core/importCsv.ts` |
+| Worker | `import.worker.ts`: connects `onmessage` to `handleImportRequest`; bundled as its own file (~4 kB) | `import.worker.ts` |
+| Hook | `useCsvImport`: files under 1 MB read on the main thread with the same code; from 1 MB a worker; Cancel terminates it; answers to an older request or after Cancel are ignored; if the worker fails, the file is read on the main thread with a notice | `useCsvImport.ts` |
+| UI | Reading panel: file name, progress bar, "10.0 of 18.4 MB · 69,997 rows so far · read in the background", Cancel. File picker and demo buttons disabled while reading. Size limit 5 MB → 20 MB | `components/ReadingStatus.tsx`, `components/ImportPanel.tsx`, `App.tsx`, `index.css` |
+| Tests | +26 unit/component (177 total): parser split at every position / one character at a time, CRLF across pieces, BOM only at the start; streamed import at several piece sizes, accented letters, non-UTF-8, progress, protocol; App with a fake import worker (7). +2 Playwright (12 total): a 4.2 MB upload through both real workers; >20 MB refused | `core/__tests__/csv.test.ts`, `core/__tests__/importCsv.test.ts`, `__tests__/App.test.tsx`, `test/fakeImportWorker.ts`, `e2e/large-upload.spec.ts` |
+| Docs | README (import row, screenshots 16–17, testing, structure, limitations), ARCHITECTURE (import-worker sequence diagram, measurements, 3 decisions) | `README.md`, `docs/ARCHITECTURE.md` |
+
+### Key concepts
+
+**Why a worker for reading, when analysis already had one.** JavaScript in a page runs on one thread that also paints the screen. Reading and parsing a CSV on that thread means nothing moves until it finishes: in Chromium the longest pause was 117 ms for 4.2 MB, 383 ms for 10 MB and 517 ms for 19 MB, with no progress shown. In the worker, the page keeps painting, shows how far it has got, and can cancel.
+
+**Streaming and chunk boundaries.** `file.stream()` gives the bytes in pieces (often 64 KB). A piece can end anywhere: in the middle of `"said ""hi"""`, between `\r` and `\n`, or in the middle of `é` (two bytes in UTF-8). The `TextDecoder` with `stream: true` keeps half a character until the next piece. `CsvParser` keeps its own state between pieces, and two cases need a look-ahead it doesn't have yet: a `"` at the end of a piece (is it `""` or the closing quote?) and a `\r` at the end (is a `\n` coming?). Both are remembered as flags and decided by the next piece. The test that proves it splits a tricky sample at every position and checks the result equals parsing it whole.
+
+**Posting a File to a worker.** `postMessage` copies most data (structured clone), but a `File` is a handle to data the browser holds, so the worker gets access to the same bytes without a copy. The records coming back *are* copied; that copy is most of the pause that remains (about 0.15 s at 19 MB).
+
+**Same code on both paths.** Small files use exactly the same `importCsvFile` on the main thread, so records, notes and error messages can't differ by file size. The unit tests drive the real `handleImportRequest` through a fake worker; the Playwright test proves the real worker file is in the build and the records arrive intact (row count = records generated).
+
+**Rejecting non-UTF-8.** A `TextDecoder` with `fatal: true` throws on invalid bytes instead of inserting `�`. A CRM export saved from old Excel as Windows-1252 would otherwise turn "René" into "Ren�", which then shows up as a name issue or prevents a duplicate match. The message tells the person to save as "CSV UTF-8".
+
+### Verified
+
+- `npm run lint` ✅ · `npm run typecheck` ✅ · `npm test` 177/177 ✅ (core: 98.0 % statements, 99.2 % lines) · `npm run build` ✅ (`import.worker-*.js` 4.3 kB)
+- `npx playwright test` 12/12 ✅ (new: 4.2 MB upload read by the real import worker and analysed by the real analysis worker, all 28,006 rows become records; 20 MB + 1 byte refused)
+- Measured in Chromium on the production build with generated demo files (longest gap between animation frames from choosing the file to results shown; two runs after, one before with the old 5 MB limit lifted): 4.2 MB 117 → 17–33 ms; 10 MB 383 → 50–67 ms; 19 MB 517 → 133–150 ms. Time to the tabs is slightly longer with the worker (4.2 MB: 0.23–0.26 s → 0.33–0.38 s).
+- Screenshots 16 (desktop) and 17 (390 px; page width 390 px, no sideways scroll) taken while a 19 MB file was being read.
+- Not measured: very slow devices, Firefox/Safari (Playwright runs Chromium only).
+
+### Interview practice
+
+1. Why did you move CSV parsing into a Web Worker when parsing a 4 MB file only took about 100 ms?
+2. A file is read in 64 KB pieces. What can go wrong at a piece boundary, and how does your parser handle a quote at the very end of a piece?
+3. What is copied and what is shared when you `postMessage` a `File` to a worker? Where does the remaining pause come from?
+4. How do you make sure the worker path and the main-thread path give the same result?
+5. Why reject non-UTF-8 files instead of decoding them as best you can?
+6. How does Cancel work, and what stops a result that was already on its way from being shown?
+
+---
+
 ## 2026-12-08 — Browser smoke tests in CI (Playwright) + phone-width fix they found
 
 ### What changed

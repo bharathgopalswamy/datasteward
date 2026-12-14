@@ -31,7 +31,7 @@ flowchart LR
 
 ## Data flow
 
-1. **Import** — `parseCsv` turns text into rows (RFC 4180: quoted commas, doubled quotes, line breaks inside quotes, CRLF/LF, Excel BOM; an unclosed quote is rejected rather than guessed). `rowsToRecords` maps headers to the 12 known fields using a synonym list and gives each row a stable ID (`R0001`…).
+1. **Import** — `useCsvImport` reads the file (in the import worker from 1 MB, see *Large files*); `importCsvFile` streams its bytes through a UTF-8 `TextDecoder` into `CsvParser`, which turns text into rows (RFC 4180: quoted commas, doubled quotes, line breaks inside quotes, CRLF/LF, Excel BOM; an unclosed quote is rejected rather than guessed). `rowsToRecords` maps headers to the 12 known fields using a synonym list and gives each row a stable ID (`R0001`…).
 2. **State** — `useReducer(reducer)` holds the current records, the untouched imported records (for the "since import" score), dismissed duplicate pairs, the audit log, the undo stack and the active rule profile.
 3. **Derived data** — on every change `App` recomputes, through `useAnalysis`: issues (`validateAll(records, date, profile)`), the quality report, and duplicate groups (`findDuplicatePairs(records, dismissed, profile)`), all in one function, `analyze` in `core/analysis.ts`. The import-time score is recomputed with the current profile too, so "since import" always compares like with like. Nothing derived is stored, so it can never be out of date. For files under 10,000 rows `analyze` runs directly (memoised); for larger ones it runs in a Web Worker (see *Large files* below).
 4. **Actions** — `import`, `applyFixes`, `editField`, `merge`, `mergeBatch`, `dismissPairs`, `setProfile`, `undo`, `reset`. Each returns a new state and appends an audit entry with field-level before/after values. Actions that would change nothing return the same state object (no empty audit entries and no undo step). "Not the same person" on a group is one `dismissPairs` action, so it is one audit entry and one undo step.
@@ -40,7 +40,40 @@ flowchart LR
 7. **Batch merge** — `planBatchMerge(groups, records)` picks the "likely" groups whose records are all joined by likely pairs (`isLikelyConnected`: a breadth-first walk over likely pairs only) and proposes each merge with `proposeMerge`. For each it lists *conflicts*: fields where the records disagree and the value was chosen only because it is newest (`updatedAt` and `source` are excluded — newest is correct for them by definition). `BatchMergeReview` shows the list; the reviewer unticks groups and confirms. That dispatches **one** `mergeBatch` action. The reducer applies the merges in order on a working copy; if any group refers to a missing record or two groups share a record, it returns the old state unchanged (all or nothing). It writes one `batch-merge` audit entry (summary names the first five merges, `recordIds` holds all of them, each change's `source` is prefixed with the surviving ID: `R0226 ← R0300 (most recently updated)`) and, through the same wrapper, one undo step.
 8. **Export** — `recordsToCsv` and `auditToCsv` produce CSV with formula-injection protection; the browser downloads them via a Blob URL.
 
-## Large files (Web Worker)
+## Large files (Web Workers)
+
+There are two workers: the **import worker** reads and parses files of 1 MB or more, and the **analysis worker** validates and de-duplicates files of 10,000+ rows. A large upload uses both in turn.
+
+### Reading the file (import worker)
+
+```mermaid
+sequenceDiagram
+  participant P as ImportPanel
+  participant H as useCsvImport
+  participant W as import.worker.ts
+  P->>H: read(file)
+  alt under 1 MB (or no Worker)
+    H->>H: importCsvFile(file) on the main thread
+  else 1 MB or more
+    H->>W: postMessage({ id, file })  (the File is shared, not copied)
+    loop each piece of file.stream()
+      W->>W: TextDecoder (UTF-8, fatal) → CsvParser.push()
+      W-->>H: { id, progress: percent, bytesRead, rows }
+    end
+    W->>W: CsvParser.finish() → recordsFromRows()
+    W-->>H: { id, result: records + notes }  (structured clone)
+    H->>W: terminate()
+  end
+  H-->>P: onImport(records, notes) → reducer 'import' → analysis
+  Note over P,W: Cancel → terminate(); answers with an old id, or after Cancel, are ignored.<br/>Worker fails to start → same file read on the main thread, with a notice.
+```
+
+- **Streaming parser.** `CsvParser` keeps its state between pieces (current row and cell, inside quotes or not), so a quoted cell, a doubled quote `""` or a CRLF split across two pieces is read correctly: a quote at the very end of a piece is held until the next piece says whether it is `""` or a closing quote; a CR at the end sets a flag to skip a LF at the start of the next piece. `parseCsv(text)` is the same class fed one piece, so there is a single implementation. Tests split a tricky sample at every position and compare with `parseCsv`.
+- **Bytes, not text.** `importCsvFile` reads `file.stream()` (64 KB pieces in jsdom, which has no `Blob.stream`), decodes with `TextDecoder('utf-8', { fatal: true, stream })` so a multi-byte letter split between pieces is joined, and a non-UTF-8 file is rejected instead of turned into `�`. Progress is bytes read / file size (0–99 %), 100 % once the records are built; only whole-percent increases are posted.
+- **Same path for small files.** Under 1 MB the main thread runs the same `importCsvFile`, so records, notes and error messages are identical on both paths.
+- **Measured (Chromium, production build, generated demo files; longest gap between animation frames from choosing the file until the results appear):** 4.2 MB: 117 ms before → 17–33 ms; 10 MB: 383 ms → 50–67 ms; 19 MB: 517 ms → 133–150 ms. "Before" is the previous code with the size limit lifted for the test. The remaining pause is mostly receiving the records from the worker (structured clone) and the reducer's import. Time until the tabs appear is a little longer with the worker (worker start-up and copying, e.g. 4.2 MB: 0.23–0.26 s → 0.33–0.38 s); the page stays responsive during it.
+
+### Analysing the records (analysis worker)
 
 ```mermaid
 sequenceDiagram
@@ -152,6 +185,9 @@ For each field: ignore empty values; for email, phone and date of birth prefer v
 | Blocking + cap on block size | Keeps comparisons near-linear; avoids one shared value creating thousands of pairs. |
 | Keep the oldest ID on merge | External systems usually reference the first ID created. IDs are compared by number (`compareIds`), so R9999 is older than R10000. |
 | Worker only from 10,000 rows | Below that the analysis takes well under a second and a loading state would only add flicker. Measured on generated files: duplicate detection ~0.9 s at 11,000 rows and ~3.9 s at 28,000 rows (Node 22); in Chromium on the 28,006-row file the page froze for 4.6 s without the worker and the longest frame gap was 100–170 ms with it. |
+| Read files of 1 MB+ in a worker, as a stream | Parsing 19 MB on the main thread froze the page for about half a second with no feedback. Streaming gives a real progress figure and a Cancel button, and lets the limit go from 5 MB to 20 MB. Below 1 MB parsing takes a few milliseconds, so the worker's start-up would only add delay. |
+| Post the `File`, not its text | A `File` is shared with the worker without copying its bytes; the worker reads it itself. Only the finished records are copied back. |
+| Reject non-UTF-8 files | Silently decoding a Windows-1252 export would turn "René" into "Ren�" and then into a validation issue or a bad merge. A clear message with the Excel option to use is better. |
 | Cancel by terminating the worker | Simpler and more reliable than a cancel message the worker would have to check between steps; starting a new worker costs milliseconds next to a multi-second analysis. |
 | Hide results while a run is pending | Showing the previous results would let someone apply fixes or merge groups computed before their last change. |
 | Rule profile is data (JSON), not code | A team can agree on settings, share a file and see exactly what differs. It cannot run code, so importing someone's file is safe. |
@@ -168,9 +204,10 @@ For each field: ignore empty values; for email, phone and date of birth prefer v
 | Suite | Environment | Covers |
 |---|---|---|
 | `src/core/__tests__` | Vitest (jsdom) | Parsing, mapping, normalisation, rules, scores, similarity, duplicates, survivorship, batch-merge planning, reducer + audit, exports, demo data |
-| `src/__tests__/App.test.tsx` | React Testing Library | End-to-end user flows with a fixed clock, including the large-file flow with a fake worker |
+| `src/__tests__/App.test.tsx` | React Testing Library | End-to-end user flows with a fixed clock, including the large-file flows with fake analysis and import workers |
+| `src/core/__tests__/importCsv.test.ts`, `csv.test.ts` | Vitest | Streaming parser at every split point, UTF-8 pieces, progress, worker protocol |
 | `src/__tests__/useAnalysis.test.tsx` | React Testing Library (`renderHook`) | Main thread vs worker, progress, cancellation of stale runs, unmount, fallback on worker errors |
-| `e2e/*.spec.ts` | Playwright, Chromium, production build served by `vite preview` | Demo workflow, file import and export downloads, the large demo through the real worker bundle, phone-width layout; fails on any console error |
+| `e2e/*.spec.ts` | Playwright, Chromium, production build served by `vite preview` | Demo workflow, file import and export downloads, the large demo through the real worker bundle, a 4 MB upload through both real workers, the 20 MB limit, phone-width layout; fails on any console error |
 
 The two levels catch different failures. jsdom has no layout engine and no Web Workers, so component tests cannot see a page that scrolls sideways on a phone or a worker file that the build forgot to emit. The browser tests are kept few and broad (one per user journey) and check outcomes that follow from the fixed demo seed (454 records, "records − groups" after a batch merge) rather than every number, so a rule change doesn't break them.
 
@@ -178,4 +215,4 @@ The two levels catch different failures. jsdom has no layout engine and no Web W
 
 - Redo (currently an undo is final; the change can be made again by hand).
 - Field-level confidence on merges.
-- Parse very large CSV files in the worker too (parsing 4 MB currently runs on the main thread).
+- Send records back from the import worker in batches (or straight to the analysis worker) to remove the remaining ~0.15 s pause on 20 MB files.
