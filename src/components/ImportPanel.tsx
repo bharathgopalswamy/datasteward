@@ -1,33 +1,35 @@
 import { useRef, useState } from 'react';
-import { demoCsvHeaders, demoRows, generateDemoRecords, parseCsv, rowsToRecords, toCsv, type ContactRecord } from '../core';
+import { demoCsvHeaders, demoRows, generateDemoRecords, toCsv, type ContactRecord } from '../core';
 import { downloadText } from '../download';
+import { useCsvImport, type CsvImportOptions } from '../useCsvImport';
+import { ReadingStatus } from './ReadingStatus';
 
 interface Props {
   onImport: (fileName: string, records: ContactRecord[], notes: string[]) => void;
+  /** When to read files in a Web Worker and how to create it (tests pass a fake worker). */
+  importOptions?: CsvImportOptions;
 }
 
-const MAX_BYTES = 5 * 1024 * 1024;
+export const MAX_MB = 20;
+const MAX_BYTES = MAX_MB * 1024 * 1024;
 const LARGE_DEMO_PEOPLE = 25_000;
 
-export function ImportPanel({ onImport }: Props) {
+export function ImportPanel({ onImport, importOptions }: Props) {
   const [error, setError] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+  const { reading, read, cancel } = useCsvImport(
+    (fileName, result) => onImport(fileName, result.records, result.notes),
+    setError,
+    importOptions
+  );
 
-  const readFile = async (file: File) => {
+  const readFile = (file: File) => {
     setError('');
     if (file.size > MAX_BYTES) {
-      setError('The file is larger than 5 MB. Split it into smaller files.');
+      setError(`The file is larger than ${MAX_MB} MB. Split it into smaller files.`);
       return;
     }
-    try {
-      const result = rowsToRecords(parseCsv(await file.text()));
-      if (result.records.length === 0) throw new Error('The file has headers but no data rows.');
-      const notes: string[] = [];
-      if (result.unmappedHeaders.length) notes.push(`Ignored columns: ${result.unmappedHeaders.join(', ')}`);
-      onImport(file.name, result.records, notes);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'The file could not be read.');
-    }
+    read(file);
   };
 
   const loadDemo = () => onImport('demo-admissions-inquiries.csv', generateDemoRecords(), []);
@@ -56,23 +58,26 @@ export function ImportPanel({ onImport }: Props) {
           onDrop={(e) => {
             e.preventDefault();
             const file = e.dataTransfer.files[0];
-            if (file) void readFile(file);
+            if (file && !reading) readFile(file);
           }}
         >
           <input
             ref={inputRef}
             type="file"
             accept=".csv,text/csv"
+            disabled={!!reading}
             aria-label="Choose a CSV file"
             onChange={(e) => {
               const file = e.target.files?.[0];
-              if (file) void readFile(file);
+              if (file) readFile(file);
               e.target.value = '';
             }}
           />
           <strong>Drop a CSV file here</strong>
-          <span>or click to choose one (max 5 MB)</span>
+          <span>or click to choose one (max {MAX_MB} MB)</span>
         </label>
+
+        {reading && <ReadingStatus status={reading} onCancel={cancel} />}
 
         {error && (
           <p className="alert alert-error" role="alert">
@@ -81,20 +86,20 @@ export function ImportPanel({ onImport }: Props) {
         )}
 
         <div className="import-actions">
-          <button type="button" className="btn btn-primary" onClick={loadDemo}>
+          <button type="button" className="btn btn-primary" onClick={loadDemo} disabled={!!reading}>
             Load demo dataset
           </button>
           <button type="button" className="btn" onClick={downloadSample}>
             Download sample CSV
           </button>
-          <button type="button" className="btn" onClick={loadLargeDemo}>
+          <button type="button" className="btn" onClick={loadLargeDemo} disabled={!!reading}>
             Load large demo (~28,000 records)
           </button>
         </div>
         <p className="small muted">
           The demo is fictional admissions-inquiry data: ~450 records with typical formatting errors and duplicates. The
           large demo uses the same generator at 25,000 people to show how files of 10,000+ rows are analysed in the
-          background.
+          background. Files over 1 MB are also read in the background, with progress and a Cancel button.
         </p>
       </div>
 

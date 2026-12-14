@@ -13,3 +13,4 @@ export * from './store';
 export * from './exporters';
 export * from './demoData';
 export * from './analysis';
+export * from './importCsv';
