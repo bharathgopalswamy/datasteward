@@ -19,10 +19,10 @@ It was built around a real problem in admissions work: the same prospective stud
 | **Find duplicates** | Fuzzy matching with Jaro–Winkler name similarity, nicknames (Bob → Robert), swapped first/last names, email, phone, date of birth and postal code. Blocking keeps it fast; overlapping matches are grouped with union–find. Results are "likely" (≥ 90 % by default) or "possible" (75–89 %), each with the reasons; both thresholds are configurable. |
 | **Merge** | Side-by-side merge editor with proposed survivor values (agreed value → only valid value → most recently updated) that the reviewer can override field by field, or "Not the same person". |
 | **Merge all likely** | **Merge all likely (N)…** on the Duplicates tab opens a review list of every "likely" group with the merge the survivorship rules propose. Values the merge would drop because the records disagree (a different program, a typo in one surname, first and last names swapped in one copy) are listed for each group under "Values to check". The reviewer can untick any group, or untick every group with values to check in one click, then confirms. The batch is **one audit entry and one undo step**, and the audit CSV tags each field change with the merge it belongs to. A likely group that also holds a record joined only by a weaker "possible" match is never merged in bulk; it is left for the one-by-one editor. |
-| **Undo** | **Undo** in the header (or Ctrl+Z / ⌘Z outside text fields) reverses the last fix, edit, merge or "not the same person" decision — up to 50 steps. A merged record comes back with its original values. The undo is itself logged; earlier audit entries are never changed. |
+| **Undo & redo** | **Undo** in the header (or Ctrl+Z / ⌘Z outside text fields) reverses the last fix, edit, merge, rule-profile change or "not the same person" decision — up to 50 steps. A merged record comes back with its original values. **Redo** (Ctrl+Shift+Z / ⌘⇧Z or Ctrl+Y) puts an undone change back exactly as it was, in the order the changes were made; making a new change after an undo clears what could be redone, as in a text editor. Both buttons say what they will do ("Redo: Merged R0300 into R0226"). Undos and redos are logged as entries of their own, and the audit log shows where each change stands ("Undone by #5", "Redone by #6"); earlier entries are never changed. |
 | **Rule profile** | A **Rules** tab to switch each rule on or off, change its severity (error/warning), choose required fields, set the plausible age range, adjust the "likely"/"possible" match thresholds and add the team's own nicknames (`raj = rajesh`). Changes are previewed first ("Issues: 236 → 225 · Duplicate groups: 45 → 45"), take effect only when applied, are logged setting by setting and can be undone. Profiles export and import as JSON so a team can share one set of rules; imported files are validated and rejected with reasons. |
 | **Large files** | Files of **10,000+ rows** are analysed in a **Web Worker**, so the page stays responsive: a progress bar shows the current step (checking rules → scoring the imported file → comparing for duplicates), and the Audit log and Undo keep working. If the records change mid-run (an undo, a fix), the run is cancelled and restarted, so out-of-date results are never shown. Smaller files are analysed directly, as before. **Load large demo** on the import screen generates ~28,000 fictional records to try it. |
-| **Audit & export** | Every import, fix, edit, merge, dismissal, rule-profile change and undo is logged with before/after values. Export the cleaned records and the audit log as CSV (formula-injection protected). |
+| **Audit & export** | Every import, fix, edit, merge, dismissal, rule-profile change, undo and redo is logged with before/after values. Export the cleaned records and the audit log as CSV (formula-injection protected). |
 
 ### Screenshots
 
@@ -38,9 +38,9 @@ It was built around a real problem in admissions work: the same prospective stud
 |---|---|
 | ![Export screen](docs/screenshots/06-export.png) | ![Overview on a phone](docs/screenshots/07-mobile-overview.png) |
 
-| Undo in the audit log |
-|---|
-| ![Audit log showing a merge marked "Undone by #4" and the undo entry that restored the record](docs/screenshots/08-audit-undo.png) |
+| Undo in the audit log | Redo: header buttons and audit log |
+|---|---|
+| ![Audit log showing a merge marked "Undone by #4" and the undo entry that restored the record](docs/screenshots/08-audit-undo.png) | ![Header with Undo and Redo buttons; audit log with a merge marked "Redone by", the redo entry that removed the record again, and the undo before it](docs/screenshots/18-audit-redo.png) |
 
 | Rule profile editor with live preview | Rule-profile change in the audit log |
 |---|---|
@@ -112,13 +112,13 @@ Any setting left out keeps its default, so a short hand-written file works. **Ex
 
 ## Testing
 
-151 unit/component tests and 10 browser smoke tests:
+166 unit/component tests and 10 browser smoke tests:
 
-- **Domain logic (`src/core`, ~98 % statement coverage):** CSV parsing edge cases and injection protection, header mapping, every normalisation and validation rule (including ambiguous dates and postal/province mismatches), the quality score, Jaro–Winkler and Soundex, duplicate scoring (nicknames, swapped names, family members, conflicting birth dates), blocking, grouping, survivorship rules, every reducer action and its audit entry, undo (fixes, merges, dismissals, multiple steps, the 50-step limit, history cleared on import), rule profiles (disabled rules, severity overrides, required fields, age range, thresholds, team nicknames, JSON import validation and round-trip, setting-by-setting diff, apply/undo in the reducer, kept across imports), batch merge (which groups qualify, values to check, all-or-nothing, one undo step, audit summary and CSV, the whole demo dataset), CSV exports, the demo generator (deterministic, fictional-only values), the analysis used by the worker (same results as calling each step, progress only going up, results that survive a structured clone, errors posted instead of thrown) and record IDs past R9999 (ordered by number, so a merge keeps the first-imported record).
-- **UI (`src/__tests__`):** import (valid file, unreadable file), safe fixes, inline edit of an issue, merging, overriding a survivor value, dismissing a false match, undo from the button and with Ctrl+Z (and Ctrl+Z left alone while typing), previewing/applying/undoing a rule change, invalid settings blocked, importing good and bad profile files, reviewing and confirming a batch merge (unticking groups, then undoing it), cancelling the review, the demo dataset and starting over; and, with a fake worker that runs the real analysis code, the large-file flow: progress panel, audit log usable mid-run, a run cancelled by Undo, and a rule change that can't be applied until its preview has finished.
+- **Domain logic (`src/core`, ~98 % statement coverage):** CSV parsing edge cases and injection protection, header mapping, every normalisation and validation rule (including ambiguous dates and postal/province mismatches), the quality score, Jaro–Winkler and Soundex, duplicate scoring (nicknames, swapped names, family members, conflicting birth dates), blocking, grouping, survivorship rules, every reducer action and its audit entry, undo (fixes, merges, dismissals, multiple steps, the 50-step limit, history cleared on import), redo (fixes, merges, batch merges, rule profiles, several steps in order, undo again after a redo, cleared by a new change but not by a change that does nothing, cleared on import/reset, and 600 random edits/undos/redos checked against a simple history model, including the 50-step limit), rule profiles (disabled rules, severity overrides, required fields, age range, thresholds, team nicknames, JSON import validation and round-trip, setting-by-setting diff, apply/undo in the reducer, kept across imports), batch merge (which groups qualify, values to check, all-or-nothing, one undo step, audit summary and CSV, the whole demo dataset), CSV exports, the demo generator (deterministic, fictional-only values), the analysis used by the worker (same results as calling each step, progress only going up, results that survive a structured clone, errors posted instead of thrown) and record IDs past R9999 (ordered by number, so a merge keeps the first-imported record).
+- **UI (`src/__tests__`):** import (valid file, unreadable file), safe fixes, inline edit of an issue, merging, overriding a survivor value, dismissing a false match, undo from the button and with Ctrl+Z (and Ctrl+Z left alone while typing), redo from the button and with Ctrl+Shift+Z and Ctrl+Y (with "Redone by" in the audit log), redo forgotten after a new change, previewing/applying/undoing a rule change, invalid settings blocked, importing good and bad profile files, reviewing and confirming a batch merge (unticking groups, then undoing it), cancelling the review, the demo dataset and starting over; and, with a fake worker that runs the real analysis code, the large-file flow: progress panel, audit log usable mid-run, a run cancelled by Undo, and a rule change that can't be applied until its preview has finished.
 - **Worker hook (`src/__tests__/useAnalysis.test.tsx`):** small files stay on the main thread, large files go to the worker and give the same result, stale runs are terminated and their answers ignored, the worker is stopped on unmount, and a worker that fails falls back to the main thread.
 
-- **Browser smoke tests (`e2e/`, Playwright):** run in real Chromium against the **production build** (`vite build` + `vite preview`), so they check the files a user actually gets. Demo workflow (load, safe fixes and undo, batch merge with one group unticked and undo, CSV downloads), importing a file through the file picker (column mapping, ignored columns, formula-safe export, files that can't be imported), the large demo analysed by the **real** Web Worker (the unit tests use a fake one), and a 390 px phone screen where no tab may scroll sideways. Any console error or uncaught exception fails the test.
+- **Browser smoke tests (`e2e/`, Playwright):** run in real Chromium against the **production build** (`vite build` + `vite preview`), so they check the files a user actually gets. Demo workflow (load, safe fixes, undo and redo with the keyboard shortcut, batch merge with one group unticked and undo, CSV downloads), importing a file through the file picker (column mapping, ignored columns, formula-safe export, files that can't be imported), the large demo analysed by the **real** Web Worker (the unit tests use a fake one), and a 390 px phone screen where no tab may scroll sideways. Any console error or uncaught exception fails the test.
 
 GitHub Actions runs lint, type-check, tests with coverage and the build in one job, and the Playwright smoke tests in a second job, on every push and pull request. When the browser job fails, its report and traces are kept as a build artifact for 7 days.
 
@@ -141,7 +141,7 @@ src/
 │   ├── duplicates.ts     # Blocking, pair scoring, grouping
 │   ├── merge.ts          # Survivorship rules
 │   ├── batchMerge.ts     # Which likely groups can be merged in bulk; values to check
-│   ├── store.ts          # Reducer: every change + its audit entry; undo stack
+│   ├── store.ts          # Reducer: every change + its audit entry; undo and redo
 │   ├── exporters.ts      # Clean-records and audit CSV
 │   ├── demoData.ts       # Seeded fictional dataset
 │   └── analysis.ts       # analyze(): issues + report + duplicate groups, with progress; worker protocol
@@ -163,7 +163,6 @@ docs/ARCHITECTURE.md · DEVLOG.md · docs/screenshots/
 - Names typed in mixed case are left alone (so "MacDonald" is not turned into "Macdonald"); "mcdonald" becomes "Mcdonald".
 - No direct CRM connection: it works on exported files and produces files to re-import.
 - Data is kept in memory only; refreshing the page clears it.
-- Undo has no redo; an undone change can be made again by hand.
 
 ## How this was built
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { proposeMerge } from '../merge';
 import { auditToCsv, recordsToCsv } from '../exporters';
-import { initialState, lastUndoable, reducer, UNDO_LIMIT, type WorkbenchState } from '../store';
+import { initialState, lastUndoable, nextRedoable, reducer, UNDO_LIMIT, undoStatus, type WorkbenchState } from '../store';
 import { validateAll } from '../rules';
 import { DEFAULT_PROFILE, type RuleProfile } from '../profile';
 import { makeRecord, REFERENCE_DATE } from './fixtures';
@@ -165,6 +165,142 @@ describe('undo', () => {
   });
 });
 
+describe('redo', () => {
+  const fix = (state: WorkbenchState) => reducer(state, { type: 'applyFixes', issues: validateAll(state.records, REFERENCE_DATE), at: AT });
+  const undo = (state: WorkbenchState) => reducer(state, { type: 'undo', at: AT });
+  const redo = (state: WorkbenchState) => reducer(state, { type: 'redo', at: AT });
+  const edit = (state: WorkbenchState, value: string) => reducer(state, { type: 'editField', recordId: 'R1', field: 'city', value, at: AT });
+
+  it('has nothing to redo until something is undone', () => {
+    const state = imported();
+    expect(nextRedoable(state)).toBeUndefined();
+    expect(redo(state)).toBe(state);
+    const fixed = fix(state);
+    expect(redo(fixed)).toBe(fixed);
+  });
+
+  it('re-applies undone fixes and logs them again without editing history', () => {
+    const fixed = fix(imported());
+    const undone = undo(fixed);
+    expect(nextRedoable(undone)).toMatchObject({ id: 2, action: 'auto-fix' });
+
+    const redone = redo(undone);
+    expect(redone.records).toBe(fixed.records); // exactly the data from before the undo
+    expect(redone.audit.slice(0, 3)).toEqual(undone.audit);
+    expect(redone.audit[3]).toMatchObject({
+      id: 4,
+      action: 'redo',
+      redoes: 2,
+      summary: 'Redid #2 (Applied 1 formatting fix to 1 record)',
+      changes: [{ field: 'phone', from: '9025550123', to: '(902) 555-0123', source: 'redo of #2' }],
+    });
+    expect(nextRedoable(redone)).toBeUndefined();
+    expect(lastUndoable(redone)).toMatchObject({ id: 2 }); // can be undone again
+  });
+
+  it('removes merged records again and says so', () => {
+    const before = imported();
+    const merged = reducer(before, { type: 'merge', recordIds: ['R1', 'R2'], choices: proposeMerge(before.records), at: AT });
+    const redone = redo(undo(merged));
+    expect(redone.records).toBe(merged.records);
+    expect(redone.audit.at(-1)!.summary).toBe('Redid #2 (Merged R2 into R1); removed R2 again');
+  });
+
+  it('redoes several undone steps in the order they were made', () => {
+    const edited = edit(fix(imported()), 'Halifax'); // #2 fix, #3 edit
+    const back = undo(undo(edited)); // undo #3, then #2
+    expect(nextRedoable(back)).toMatchObject({ id: 2 });
+
+    const once = redo(back);
+    expect(once.records[1].phone).toBe('(902) 555-0123');
+    expect(once.records[0].city).toBe('Antigonish');
+    expect(nextRedoable(once)).toMatchObject({ id: 3 });
+
+    const twice = redo(once);
+    expect(twice.records).toBe(edited.records);
+    expect(twice.audit.map((e) => e.redoes)).toEqual([undefined, undefined, undefined, undefined, undefined, 2, 3]);
+  });
+
+  it('can undo a redone change again, and the audit status follows the latest step', () => {
+    const fixed = fix(imported());
+    const again = undo(redo(undo(fixed))); // #3 undo, #4 redo, #5 undo
+    expect(again.records[1].phone).toBe('9025550123');
+    expect(again.audit.at(-1)).toMatchObject({ id: 5, action: 'undo', undoes: 2 });
+    expect(undoStatus(again.audit).get(2)).toEqual({ undone: true, by: 5 });
+    expect(undoStatus(redo(again).audit).get(2)).toEqual({ undone: false, by: 6 });
+  });
+
+  it('a new change after an undo clears what could be redone', () => {
+    const undone = undo(edit(imported(), 'Halifax'));
+    const branched = edit(undone, 'Truro');
+    expect(branched.redoStack).toEqual([]);
+    expect(nextRedoable(branched)).toBeUndefined();
+    expect(redo(branched)).toBe(branched);
+  });
+
+  it('a change that does nothing keeps the redo list', () => {
+    const undone = undo(edit(imported(), 'Halifax'));
+    expect(edit(undone, 'Antigonish')).toBe(undone);
+    expect(nextRedoable(undone)).toMatchObject({ id: 2 });
+  });
+
+  it('a new import or reset clears it', () => {
+    const undone = undo(fix(imported()));
+    expect(reducer(undone, { type: 'import', fileName: 'b.csv', records: [makeRecord()], at: AT }).redoStack).toEqual([]);
+    expect(reducer(undone, { type: 'reset' }).redoStack).toEqual([]);
+  });
+
+  it('brings back a rule profile and its setting changes', () => {
+    const strict: RuleProfile = { ...structuredClone(DEFAULT_PROFILE), name: 'Strict', minAge: 16 };
+    const applied = reducer(imported(), { type: 'setProfile', profile: strict, at: AT });
+    const redone = redo(undo(applied));
+    expect(redone.profile).toBe(strict);
+    expect(redone.audit.at(-1)).toMatchObject({
+      action: 'redo',
+      redoes: 2,
+      settings: [
+        { setting: 'Profile name', from: 'Default', to: 'Strict' },
+        { setting: 'Minimum age', from: '14', to: '16' },
+      ],
+    });
+  });
+
+  it('matches a simple history model over 600 random edits, undos and redos', () => {
+    // Model: a list of city values and a pointer, like a text editor's history.
+    // First half mostly edits (the history reaches the undo limit), second half
+    // mostly undos (undo is tried with nothing left to undo); redo is tried at the end of history in both.
+    let seed = 7;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    let state = imported();
+    const history = ['Antigonish'];
+    let at = 0;
+    for (let i = 0; i < 600; i++) {
+      const [editBelow, undoBelow] = i < 300 ? [0.4, 0.7] : [0.15, 0.75];
+      const r = random();
+      if (r < editBelow) {
+        const value = `City ${i}`;
+        state = edit(state, value);
+        history.splice(at + 1, Infinity, value);
+        at = history.length - 1;
+        // Only the last UNDO_LIMIT changes can be undone.
+        if (at > UNDO_LIMIT) {
+          history.shift();
+          at--;
+        }
+      } else if (r < undoBelow) {
+        state = undo(state);
+        at = Math.max(0, at - 1);
+      } else {
+        state = redo(state);
+        at = Math.min(history.length - 1, at + 1);
+      }
+      expect(state.records[0].city).toBe(history[at]);
+      expect(state.undoStack).toHaveLength(at);
+      expect(state.redoStack).toHaveLength(history.length - 1 - at);
+    }
+  });
+});
+
 describe('rule profile in the reducer', () => {
   const strict: RuleProfile = {
     ...structuredClone(DEFAULT_PROFILE),
@@ -239,6 +375,15 @@ describe('exporters', () => {
     expect(lines).toHaveLength(4);
     expect(lines[3]).toContain(',undo,');
     expect(lines[3]).toContain('undo of #2');
+  });
+
+  it('exports redo entries as their own rows', () => {
+    const fixed = reducer(imported(), { type: 'applyFixes', issues: validateAll(imported().records, REFERENCE_DATE), at: AT });
+    const redone = reducer(reducer(fixed, { type: 'undo', at: AT }), { type: 'redo', at: AT });
+    const lines = auditToCsv(redone.audit).trim().split('\r\n');
+    expect(lines).toHaveLength(5);
+    expect(lines[4]).toContain(',redo,');
+    expect(lines[4]).toContain('9025550123,(902) 555-0123,redo of #2');
   });
 
   it('exports one row per changed profile setting', () => {

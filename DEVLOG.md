@@ -4,6 +4,44 @@ What changed, why, and what to understand about it. Each entry ends with intervi
 
 ---
 
+## 2026-12-16 — Redo (Ctrl+Shift+Z / Ctrl+Y), with an append-only audit trail
+
+### What changed
+
+| Area | What | Files |
+|---|---|---|
+| Reducer | New `redo` action and `redoStack`. `undo` now also saves a `RedoStep` (the data just after the change it reverses, plus the undo step it removed). `redo` restores that data, puts the undo step back so the change can be undone again, and appends a `redo` audit entry (`redoes: <id>`, the original field/setting changes, "removed R0300 again"). Any new change that actually changes something clears the redo list; `import` and `reset` clear it too | `src/core/store.ts`, `src/core/types.ts` |
+| Audit status | `undoStatus(audit)`: for each change, the latest undo or redo pointing at it decides whether the panel shows "Undone by #N" (struck through) or "Redone by #N" | `src/core/store.ts`, `src/components/AuditPanel.tsx` |
+| UI | **Redo** button next to Undo; its label says what it will redo ("Redo: Merged R0300 into R0226"). Shortcuts Ctrl+Shift+Z / ⌘⇧Z and Ctrl+Y, ignored while typing in a field (same rule as Ctrl+Z) | `src/App.tsx` |
+| Tests | +15 unit/component tests (151 → 166): redo of fixes, merges, batch merges and rule profiles; several steps in order; undo again after redo; redo cleared by a new change but not by a no-op; cleared on import/reset; audit CSV rows; **600 random edits/undos/redos compared with a simple history model** (including the 50-step limit); button, both shortcuts and "forgotten after a new change" in the UI. The Playwright demo workflow now also redoes the safe fixes with the keyboard shortcut | `src/core/__tests__/store.test.ts`, `src/core/__tests__/batchMerge.test.ts`, `src/__tests__/App.test.tsx`, `e2e/demo-workflow.spec.ts` |
+| Docs | README (feature row, screenshot 18, testing, limitation removed), ARCHITECTURE (redo design, data model, 2 decisions) | `README.md`, `docs/ARCHITECTURE.md`, `docs/screenshots/18-audit-redo.png` |
+
+### Key concepts
+
+**Two stacks.** Undo history is a stack of "before" snapshots. When you undo, the change doesn't disappear: it moves to a second stack, together with the "after" data. Redo moves it back. This is the same model every text editor uses.
+
+**Why a new change clears redo.** After undoing a merge and then fixing a phone number, "redo the merge" would mean applying it to data it was never reviewed against. Editors solve this by dropping the redo list as soon as you make a new change (a new branch of history). That rule is also what makes redo safe to implement as a plain restore: between an undo and its redo only undo/redo can happen, so the saved "after" data is still exactly right. A click that changes nothing (editing a value to the same value) returns the same state object, so it doesn't throw the redo list away.
+
+**Redo restores, it does not re-run.** Re-running a merge would need the reviewer's field choices again and could produce something different. Restoring the snapshot gives back exactly what was there. Records are immutable, so the snapshot is just an array reference (no copying).
+
+**The audit log is still append-only.** Redo is a new entry, not the deletion of the undo entry. A change undone and redone twice has four entries after it; the panel reads the latest one to say where the change stands now.
+
+**Testing against a model.** Hand-written cases cover the obvious sequences. To cover the strange ones, a test runs 600 random edits, undos and redos (fixed seed, so it is repeatable) and after each step compares the app with a ten-line model: a list of values and a pointer. The first half is mostly edits, so the history hits the 50-step limit; the second half is mostly undos, so it also tries undo with nothing left. Writing the model exposed one thing to get right: when the 50-step limit drops the oldest step, the model must drop it too.
+
+### What was verified
+- `npm run lint` ✅ · `npm run typecheck` ✅ · `npm test` 166/166 ✅ (core 97.5 % statements, `store.ts` 100 % lines) · `npm run build` ✅ · Playwright 10/10 against the production build ✅.
+- Production build in Chromium: demo data → merge → undo → redo; audit log shows the redo entry, "Redone by #4" and no console errors (screenshot 18).
+
+### Practice questions
+1. Why does making a new change clear the redo list? What would go wrong if it didn't?
+2. Redo restores a saved snapshot instead of running the action again. Why is that safe here, and when would it not be?
+3. How does the audit log show that a change was undone and then redone, without editing earlier entries?
+4. What is model-based (property-style) testing, and what did comparing against a simple history model check that single examples wouldn't?
+5. Why are Ctrl+Z and Ctrl+Shift+Z ignored while the cursor is in a text field?
+6. The undo history keeps 50 steps. What happens to redo when an old step is dropped?
+
+---
+
 ## 2026-12-08 — Browser smoke tests in CI (Playwright) + phone-width fix they found
 
 ### What changed
