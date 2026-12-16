@@ -17,6 +17,8 @@ export interface WorkbenchState {
   audit: AuditEntry[];
   /** Snapshots taken before each undoable change, newest last. */
   undoStack: UndoStep[];
+  /** Changes that were undone and can be redone, most recently undone last. Any new change clears it. */
+  redoStack: RedoStep[];
   /** Which rules run and how strict matching is. Kept across imports: it is configuration, not data. */
   profile: RuleProfile;
 }
@@ -30,6 +32,20 @@ export interface UndoStep {
   records: ContactRecord[];
   dismissedPairs: string[];
   profile: RuleProfile;
+}
+
+/**
+ * A change that was undone: the data as it was just after `entryId` was applied,
+ * plus the undo step to put back, so the change can be undone again after a redo.
+ * Restoring the snapshot is exact because only undo and redo can happen between
+ * an undo and its redo (any other change clears the redo list).
+ */
+export interface RedoStep {
+  entryId: number;
+  records: ContactRecord[];
+  dismissedPairs: string[];
+  profile: RuleProfile;
+  undo: UndoStep;
 }
 
 /** How many merges a batch-merge audit summary names before "and N more". */
@@ -47,6 +63,7 @@ export type Action =
   | { type: 'editField'; recordId: string; field: (typeof CONTACT_FIELDS)[number]; value: string; at: string }
   | { type: 'setProfile'; profile: RuleProfile; at: string }
   | { type: 'undo'; at: string }
+  | { type: 'redo'; at: string }
   | { type: 'reset' };
 
 export const initialState: WorkbenchState = {
@@ -56,6 +73,7 @@ export const initialState: WorkbenchState = {
   dismissedPairs: [],
   audit: [],
   undoStack: [],
+  redoStack: [],
   profile: DEFAULT_PROFILE,
 };
 
@@ -65,6 +83,25 @@ const nextId = (audit: AuditEntry[]) => (audit.length ? audit[audit.length - 1].
 export function lastUndoable(state: WorkbenchState): AuditEntry | undefined {
   const step = state.undoStack.at(-1);
   return step && state.audit.find((e) => e.id === step.entryId);
+}
+
+/** The change Redo would re-apply, or undefined when there is nothing to redo. Used to label the Redo button. */
+export function nextRedoable(state: WorkbenchState): AuditEntry | undefined {
+  const step = state.redoStack.at(-1);
+  return step && state.audit.find((e) => e.id === step.entryId);
+}
+
+/**
+ * Where each entry stands after later undos and redos (the most recent one wins).
+ * Used by the audit log to show "Undone by #N" or "Redone by #N".
+ */
+export function undoStatus(audit: AuditEntry[]): Map<number, { undone: boolean; by: number }> {
+  const status = new Map<number, { undone: boolean; by: number }>();
+  for (const e of audit) {
+    if (e.undoes !== undefined) status.set(e.undoes, { undone: true, by: e.id });
+    if (e.redoes !== undefined) status.set(e.redoes, { undone: false, by: e.id });
+  }
+  return status;
 }
 
 const UNDOABLE = new Set<Action['type']>(['applyFixes', 'merge', 'mergeBatch', 'dismissPairs', 'editField', 'setProfile']);
@@ -98,7 +135,9 @@ function mergeInto(records: ContactRecord[], ids: string[], choices: FieldChoice
 
 /**
  * Public reducer: applies the action, and for every change that went through
- * (the state object changed) remembers how the data looked before it.
+ * (the state object changed) remembers how the data looked before it. A new
+ * change starts a new branch of history, so whatever was undone can no longer
+ * be redone (the same rule as in a text editor).
  */
 export function reducer(state: WorkbenchState, action: Action): WorkbenchState {
   const next = apply(state, action);
@@ -109,7 +148,7 @@ export function reducer(state: WorkbenchState, action: Action): WorkbenchState {
     dismissedPairs: state.dismissedPairs,
     profile: state.profile,
   };
-  return { ...next, undoStack: [...state.undoStack, step].slice(-UNDO_LIMIT) };
+  return { ...next, undoStack: [...state.undoStack, step].slice(-UNDO_LIMIT), redoStack: [] };
 }
 
 function apply(state: WorkbenchState, action: Action): WorkbenchState {
@@ -121,6 +160,7 @@ function apply(state: WorkbenchState, action: Action): WorkbenchState {
         original: action.records,
         dismissedPairs: [],
         undoStack: [],
+        redoStack: [],
         profile: state.profile,
         audit: [
           {
@@ -303,12 +343,14 @@ function apply(state: WorkbenchState, action: Action): WorkbenchState {
 
       const currentIds = new Set(state.records.map((r) => r.id));
       const restored = step.records.filter((r) => !currentIds.has(r.id)).map((r) => r.id);
+      const redo: RedoStep = { entryId: undone.id, records: state.records, dismissedPairs: state.dismissedPairs, profile: state.profile, undo: step };
       return {
         ...state,
         records: step.records,
         dismissedPairs: step.dismissedPairs,
         profile: step.profile,
         undoStack: state.undoStack.slice(0, -1),
+        redoStack: [...state.redoStack, redo],
         audit: [
           ...state.audit,
           {
@@ -321,6 +363,38 @@ function apply(state: WorkbenchState, action: Action): WorkbenchState {
             changes: undone.changes.map((c) => ({ ...c, from: c.to, to: c.from, source: `undo of #${undone.id}` })),
             undoes: undone.id,
             ...(undone.settings && { settings: undone.settings.map((c) => ({ ...c, from: c.to, to: c.from })) }),
+          },
+        ],
+      };
+    }
+
+    case 'redo': {
+      const step = state.redoStack.at(-1);
+      const redone = step && state.audit.find((e) => e.id === step.entryId);
+      if (!step || !redone) return state;
+
+      const nextIds = new Set(step.records.map((r) => r.id));
+      const removed = state.records.filter((r) => !nextIds.has(r.id)).map((r) => r.id);
+      return {
+        ...state,
+        records: step.records,
+        dismissedPairs: step.dismissedPairs,
+        profile: step.profile,
+        // The change can be undone again; its undo step still points at the original entry.
+        undoStack: [...state.undoStack, step.undo].slice(-UNDO_LIMIT),
+        redoStack: state.redoStack.slice(0, -1),
+        audit: [
+          ...state.audit,
+          {
+            id: nextId(state.audit),
+            at: action.at,
+            action: 'redo',
+            recordIds: redone.recordIds,
+            summary: `Redid #${redone.id} (${redone.summary})${removed.length ? `; removed ${removed.join(', ')} again` : ''}`,
+            // The original changes again, so the audit CSV shows the values going forward a second time.
+            changes: redone.changes.map((c) => ({ ...c, source: `redo of #${redone.id}` })),
+            redoes: redone.id,
+            ...(redone.settings && { settings: redone.settings }),
           },
         ],
       };

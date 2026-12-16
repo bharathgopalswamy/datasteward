@@ -127,6 +127,16 @@ describe('reducer: mergeBatch', () => {
     expect(lastUndoable(undone)).toBeUndefined();
   });
 
+  it('is redone in one step after an undo', () => {
+    const state = imported();
+    const next = reducer(state, { type: 'mergeBatch', merges: merges(state), at: AT });
+    const redone = reducer(reducer(next, { type: 'undo', at: AT }), { type: 'redo', at: AT });
+    expect(redone.records).toBe(next.records);
+    expect(redone.audit.at(-1)).toMatchObject({ action: 'redo', redoes: 2 });
+    expect(redone.audit.at(-1)!.summary).toMatch(/; removed R2, R4 again$/);
+    expect(redone.audit.at(-1)!.changes).toHaveLength(next.audit[1].changes.length);
+  });
+
   it('changes nothing if any group cannot be merged (all or nothing)', () => {
     const state = imported();
     const [first] = merges(state);

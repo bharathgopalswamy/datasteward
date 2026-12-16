@@ -2,7 +2,7 @@ import { csvLines, download, expect, openTab, stat, statNumber, test } from './f
 
 // The main workflow a data steward follows, on the built-in demo dataset
 // (454 fictional records, generated from a fixed seed so counts are stable):
-// import → safe fixes → batch-merge likely duplicates → undo → export.
+// import → safe fixes → batch-merge likely duplicates → undo / redo → export.
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/');
@@ -21,7 +21,7 @@ test('loads the demo dataset and shows the quality overview', async ({ page }) =
   await expect(page.getByRole('table').first()).toContainText('Rule');
 });
 
-test('applies safe fixes, logs them, and undoes them', async ({ page }) => {
+test('applies safe fixes, logs them, undoes and redoes them', async ({ page }) => {
   const applyButton = page.getByRole('button', { name: /^Apply \d+ safe fixes$/ });
   const fixes = Number((await applyButton.innerText()).match(/\d+/)![0]);
   expect(fixes).toBeGreaterThan(0);
@@ -41,6 +41,17 @@ test('applies safe fixes, logs them, and undoes them', async ({ page }) => {
 
   await openTab(page, 'Overview');
   expect(await statNumber(page, 'Clean records')).toBe(cleanBefore);
+
+  // Redo with the keyboard shortcut puts the same fixes back.
+  await expect(page.getByRole('button', { name: /^Redo: Applied/ })).toBeEnabled();
+  await page.keyboard.press('ControlOrMeta+Shift+Z');
+  await expect(page.getByRole('button', { name: 'Apply 0 safe fixes' })).toBeDisabled();
+  expect(await statNumber(page, 'Clean records')).toBeGreaterThan(cleanBefore);
+  await expect(page.getByRole('button', { name: 'Redo (nothing to redo)' })).toBeDisabled();
+
+  await openTab(page, 'Audit log');
+  await expect(page.locator('.audit li').first()).toContainText(`Redid #2 (Applied ${fixes} formatting fixes`);
+  await expect(page.locator('.audit li').nth(2)).toContainText('Redone by #4');
 });
 
 test('reviews and merges all likely duplicate groups in one step', async ({ page }) => {

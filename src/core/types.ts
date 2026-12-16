@@ -63,12 +63,14 @@ export interface SettingChange {
 export interface AuditEntry {
   id: number;
   at: string;
-  action: 'import' | 'auto-fix' | 'merge' | 'batch-merge' | 'dismiss-duplicate' | 'edit' | 'profile' | 'undo';
+  action: 'import' | 'auto-fix' | 'merge' | 'batch-merge' | 'dismiss-duplicate' | 'edit' | 'profile' | 'undo' | 'redo';
   recordIds: string[];
   summary: string;
   changes: FieldChange[];
   /** Set on 'undo' entries: the entry that was reversed. The log itself is never edited. */
   undoes?: number;
+  /** Set on 'redo' entries: the entry that was applied again after being undone. */
+  redoes?: number;
   /** Set on 'profile' entries (and undos of them): each rule-profile setting that changed. */
   settings?: SettingChange[];
 }
