@@ -12,7 +12,7 @@ It was built around a real problem in admissions work: the same prospective stud
 
 | Step | Feature |
 |---|---|
-| **Import** | CSV upload or drag-and-drop (RFC 4180, quoted commas/line breaks, Excel BOM). Columns are mapped automatically from common CRM header names ("Email Address", "Mobile", "Birthdate", "Lead Source", …); unrecognised columns are listed. |
+| **Import** | CSV upload or drag-and-drop, up to **20 MB** (RFC 4180, quoted commas/line breaks, Excel BOM; files that aren't UTF-8 are rejected with a hint instead of showing garbled names). Files over **1 MB** are read and parsed in a **Web Worker** as a stream, with a progress bar (MB read, rows so far) and a **Cancel** button. Columns are mapped automatically from common CRM header names ("Email Address", "Mobile", "Birthdate", "Lead Source", …); unrecognised columns are listed. |
 | **Validate** | 16 rules: required fields, email, North American phone numbers, Canadian postal codes (including letters Canada Post never uses), postal code region vs. province, province names and aliases, dates of birth (future, implausible, **ambiguous day/month order**), name capitalisation, stray spaces. |
 | **Score** | Each record gets a quality score (100 − 25 per error − 5 per warning); the dashboard shows the average, clean records, records with errors, issues by rule and field completeness. |
 | **Fix safely** | One click applies only formatting fixes that cannot change meaning (e.g. `9025550123` → `(902) 555-0123`, `b2g2w5` → `B2G 2W5`, `Nova Scotia` → `NS`). Anything that needs judgement — an invalid email, `03/04/2001`, a postal code from another province — is left for a person and can be edited inline. |
@@ -53,6 +53,10 @@ It was built around a real problem in admissions work: the same prospective stud
 | Large file: analysis running in the background | Large file: results |
 |---|---|
 | ![Progress panel "Analysing 28,006 records…, Comparing records for duplicates, 21%" while the tabs stay usable](docs/screenshots/13-large-file-progress.png) | ![Overview of 28,006 records: 13,385 issues and 2,790 duplicate groups](docs/screenshots/14-large-file-overview.png) |
+
+| Large upload: reading a 19 MB file in the background | Reading progress on a phone (390 px) |
+|---|---|
+| !["Reading large-115000.csv…" with a Cancel button, a 32 % progress bar and "6.0 of 18.4 MB · 41,986 rows so far"](docs/screenshots/16-reading-large-file.png) | <img src="docs/screenshots/17-mobile-reading.png" alt="The same reading panel at phone width, wrapping without sideways scrolling" width="300"> |
 
 | Issues tab on a phone (390 px): the table scrolls inside its box, the page does not |
 |---|
@@ -112,13 +116,13 @@ Any setting left out keeps its default, so a short hand-written file works. **Ex
 
 ## Testing
 
-151 unit/component tests and 10 browser smoke tests:
+177 unit/component tests and 12 browser smoke tests:
 
-- **Domain logic (`src/core`, ~98 % statement coverage):** CSV parsing edge cases and injection protection, header mapping, every normalisation and validation rule (including ambiguous dates and postal/province mismatches), the quality score, Jaro–Winkler and Soundex, duplicate scoring (nicknames, swapped names, family members, conflicting birth dates), blocking, grouping, survivorship rules, every reducer action and its audit entry, undo (fixes, merges, dismissals, multiple steps, the 50-step limit, history cleared on import), rule profiles (disabled rules, severity overrides, required fields, age range, thresholds, team nicknames, JSON import validation and round-trip, setting-by-setting diff, apply/undo in the reducer, kept across imports), batch merge (which groups qualify, values to check, all-or-nothing, one undo step, audit summary and CSV, the whole demo dataset), CSV exports, the demo generator (deterministic, fictional-only values), the analysis used by the worker (same results as calling each step, progress only going up, results that survive a structured clone, errors posted instead of thrown) and record IDs past R9999 (ordered by number, so a merge keeps the first-imported record).
-- **UI (`src/__tests__`):** import (valid file, unreadable file), safe fixes, inline edit of an issue, merging, overriding a survivor value, dismissing a false match, undo from the button and with Ctrl+Z (and Ctrl+Z left alone while typing), previewing/applying/undoing a rule change, invalid settings blocked, importing good and bad profile files, reviewing and confirming a batch merge (unticking groups, then undoing it), cancelling the review, the demo dataset and starting over; and, with a fake worker that runs the real analysis code, the large-file flow: progress panel, audit log usable mid-run, a run cancelled by Undo, and a rule change that can't be applied until its preview has finished.
+- **Domain logic (`src/core`, ~98 % statement coverage):** CSV parsing edge cases and injection protection, the streaming parser (text split at **every** position gives the same rows as parsing it whole, including quotes, doubled quotes and CRLF split across pieces), streamed import (any piece size, accented letters split between pieces, BOM, non-UTF-8 files rejected, progress only going up, the worker protocol), header mapping, every normalisation and validation rule (including ambiguous dates and postal/province mismatches), the quality score, Jaro–Winkler and Soundex, duplicate scoring (nicknames, swapped names, family members, conflicting birth dates), blocking, grouping, survivorship rules, every reducer action and its audit entry, undo (fixes, merges, dismissals, multiple steps, the 50-step limit, history cleared on import), rule profiles (disabled rules, severity overrides, required fields, age range, thresholds, team nicknames, JSON import validation and round-trip, setting-by-setting diff, apply/undo in the reducer, kept across imports), batch merge (which groups qualify, values to check, all-or-nothing, one undo step, audit summary and CSV, the whole demo dataset), CSV exports, the demo generator (deterministic, fictional-only values), the analysis used by the worker (same results as calling each step, progress only going up, results that survive a structured clone, errors posted instead of thrown) and record IDs past R9999 (ordered by number, so a merge keeps the first-imported record).
+- **UI (`src/__tests__`):** import (valid file, unreadable file), safe fixes, inline edit of an issue, merging, overriding a survivor value, dismissing a false match, undo from the button and with Ctrl+Z (and Ctrl+Z left alone while typing), previewing/applying/undoing a rule change, invalid settings blocked, importing good and bad profile files, reviewing and confirming a batch merge (unticking groups, then undoing it), cancelling the review, the demo dataset and starting over; and, with a fake worker that runs the real analysis code, the large-file flow: progress panel, audit log usable mid-run, a run cancelled by Undo, and a rule change that can't be applied until its preview has finished; and, with a fake import worker, reading a large file: progress, Cancel (late answers ignored), answers to an older request ignored, file errors shown as on the main thread, fallback to the main thread with a notice when the worker fails, small files without a worker, files over 20 MB refused.
 - **Worker hook (`src/__tests__/useAnalysis.test.tsx`):** small files stay on the main thread, large files go to the worker and give the same result, stale runs are terminated and their answers ignored, the worker is stopped on unmount, and a worker that fails falls back to the main thread.
 
-- **Browser smoke tests (`e2e/`, Playwright):** run in real Chromium against the **production build** (`vite build` + `vite preview`), so they check the files a user actually gets. Demo workflow (load, safe fixes and undo, batch merge with one group unticked and undo, CSV downloads), importing a file through the file picker (column mapping, ignored columns, formula-safe export, files that can't be imported), the large demo analysed by the **real** Web Worker (the unit tests use a fake one), and a 390 px phone screen where no tab may scroll sideways. Any console error or uncaught exception fails the test.
+- **Browser smoke tests (`e2e/`, Playwright):** run in real Chromium against the **production build** (`vite build` + `vite preview`), so they check the files a user actually gets. Demo workflow (load, safe fixes and undo, batch merge with one group unticked and undo, CSV downloads), importing a file through the file picker (column mapping, ignored columns, formula-safe export, files that can't be imported), the large demo analysed by the **real** Web Worker (the unit tests use a fake one), a ~4 MB CSV uploaded through the file picker and read by the **real** import worker and then analysed (every row arrives as a record), a file over 20 MB refused, and a 390 px phone screen where no tab may scroll sideways. Any console error or uncaught exception fails the test.
 
 GitHub Actions runs lint, type-check, tests with coverage and the build in one job, and the Playwright smoke tests in a second job, on every push and pull request. When the browser job fails, its report and traces are kept as a build artifact for 7 days.
 
@@ -131,7 +135,8 @@ React 19 · TypeScript (strict) · Vite · Vitest · React Testing Library · Pl
 ```text
 src/
 ├── core/                 # Framework-free domain logic (all unit-tested)
-│   ├── csv.ts            # RFC 4180 parse/write, CSV-injection protection
+│   ├── csv.ts            # RFC 4180 parse/write (streaming CsvParser), CSV-injection protection
+│   ├── importCsv.ts      # File → records: UTF-8 stream decode, progress, notes; import-worker protocol
 │   ├── mapping.ts        # Header → field auto-mapping
 │   ├── normalize.ts      # Names, email, phone, postal code, province, dates
 │   ├── profile.ts        # Rule profile: defaults, JSON parse/validate, diff
@@ -145,7 +150,9 @@ src/
 │   ├── exporters.ts      # Clean-records and audit CSV
 │   ├── demoData.ts       # Seeded fictional dataset
 │   └── analysis.ts       # analyze(): issues + report + duplicate groups, with progress; worker protocol
-├── components/           # Import, Overview, Issues, Duplicates, Rules, Audit, Export, AnalysisStatus
+├── components/           # Import (+ ReadingStatus), Overview, Issues, Duplicates, Rules, Audit, Export, AnalysisStatus
+├── import.worker.ts      # Web Worker entry: reads and parses files over 1 MB (core/importCsv.ts)
+├── useCsvImport.ts       # Hook: main thread for small files, worker for 1 MB+, cancel, fallback
 ├── analysis.worker.ts    # Web Worker entry: runs core/analysis.ts off the main thread
 ├── useAnalysis.ts        # Hook: main thread for small files, worker for 10,000+ rows, cancels stale runs
 ├── App.tsx               # State (useReducer) and derived data (useAnalysis)
@@ -156,7 +163,8 @@ docs/ARCHITECTURE.md · DEVLOG.md · docs/screenshots/
 
 ## Limitations
 
-- Files are limited to 5 MB (about 28,000 rows of the sample format). Rows of 10,000 or more are analysed in a Web Worker so the page stays responsive, but the analysis still takes a few seconds at that size, and CSV parsing and applying changes run on the main thread. A much larger CRM would run the same `src/core` logic server-side.
+- Files are limited to 20 MB (about 130,000 rows of the sample format). Files over 1 MB are read in one Web Worker and files of 10,000+ rows analysed in another, so the page stays responsive, but the records are copied between the threads (structured clone): on a 19 MB file the longest pause was about 0.15 s, against about 0.5 s with everything on the main thread. Applying changes (fixes, merges) still runs on the main thread. A much larger CRM would run the same `src/core` logic server-side.
+- Only UTF-8 files are accepted (Excel: "CSV UTF-8"). A file saved in an older Windows encoding is rejected with that hint rather than guessed.
 - Blocks of more than 50 records sharing one matching key are skipped to keep matching fast (this matters more in large files); those records are still compared through their other keys (email, phone, birth date, postal code).
 - The built-in nickname list and the 16 rules are a small, Canada-focused starting set. A team can switch rules off, change severities and add nicknames through a rule profile, but cannot write new kinds of rules.
 - Rule profiles are not saved in the browser; export the JSON to keep one.
