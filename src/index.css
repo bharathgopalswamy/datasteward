@@ -212,6 +212,14 @@ p { margin: 0 0 12px; }
 .analysis-status { display: grid; gap: 10px; }
 .analysis-status h3 { margin: 0; }
 .analysis-status p { margin: 0; }
+.reading-status {
+  display: grid; gap: 8px; margin-top: 14px; padding: 12px 14px;
+  border: 1px solid var(--accent-soft); border-radius: 8px;
+}
+.reading-status p { margin: 0; }
+.reading-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
+.reading-head strong { min-width: 0; overflow-wrap: anywhere; }
+.dropzone:has(input:disabled) { opacity: 0.6; cursor: progress; }
 .analysis-bar { display: flex; align-items: center; gap: 12px; }
 .analysis-bar progress {
   flex: 1; min-width: 0; height: 10px; appearance: none; border: none; border-radius: 5px;

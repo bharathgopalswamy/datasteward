@@ -20,6 +20,7 @@ import { IssuesPanel } from './components/IssuesPanel';
 import { OverviewPanel } from './components/OverviewPanel';
 import { RulesPanel } from './components/RulesPanel';
 import { useAnalysis, type AnalysisOptions } from './useAnalysis';
+import type { CsvImportOptions } from './useCsvImport';
 
 type Tab = 'overview' | 'issues' | 'duplicates' | 'rules' | 'audit' | 'export';
 
@@ -28,6 +29,8 @@ interface Props {
   now?: () => Date;
   /** When to use a Web Worker and how to create it (tests pass a fake worker). */
   analysisOptions?: AnalysisOptions;
+  /** When to read files in a Web Worker and how to create it (tests pass a fake worker). */
+  importOptions?: CsvImportOptions;
 }
 
 const NO_ISSUES: Issue[] = [];
@@ -35,7 +38,7 @@ const NO_GROUPS: DuplicateGroup[] = [];
 /** Tabs that show analysis results; they wait for a background run to finish. */
 const RESULT_TABS: readonly Tab[] = ['overview', 'issues', 'duplicates', 'export'];
 
-export default function App({ now = () => new Date(), analysisOptions }: Props) {
+export default function App({ now = () => new Date(), analysisOptions, importOptions }: Props) {
   const [state, dispatch] = useReducer(reducer, initialState);
   const [tab, setTab] = useState<Tab>('overview');
   const [rule, setRule] = useState('all');
@@ -137,7 +140,7 @@ export default function App({ now = () => new Date(), analysisOptions }: Props) 
 
       <main className="main">
         {!hasData ? (
-          <ImportPanel onImport={handleImport} />
+          <ImportPanel onImport={handleImport} importOptions={importOptions} />
         ) : (
           <>
             {notes.map((n) => (

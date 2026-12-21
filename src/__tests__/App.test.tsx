@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import App from '../App';
+import { FakeImportWorker } from '../test/fakeImportWorker';
 import { FakeWorker } from '../test/fakeWorker';
 
 const NOW = () => new Date('2026-12-01T12:00:00Z');
@@ -358,6 +359,96 @@ describe('App', () => {
       latest().finish();
       expect(previewBox).toHaveTextContent(/Issues: \d+ → \d+/);
       expect(screen.getByRole('button', { name: 'Apply changes' })).toBeEnabled();
+    });
+  });
+
+  describe('large files (read in a worker)', () => {
+    // Threshold 1 byte makes every file "large"; the fake worker runs the real
+    // import code when the test calls finish().
+    const importOptions = { threshold: 1, createWorker: () => new FakeImportWorker() };
+    const latest = () => FakeImportWorker.all.at(-1)!;
+
+    async function startReading(file = csvFile(SAMPLE)) {
+      FakeImportWorker.all = [];
+      const user = userEvent.setup();
+      render(<App now={NOW} importOptions={importOptions} />);
+      await user.upload(screen.getByLabelText('Choose a CSV file'), file);
+      return user;
+    }
+
+    it('shows progress while the file is read, then imports it', async () => {
+      await startReading();
+      const status = screen.getByRole('region', { name: 'Reading file' });
+      expect(status).toHaveTextContent('Reading inquiries.csv…');
+      expect(status).toHaveTextContent('Starting…');
+      expect(screen.getByLabelText('Choose a CSV file')).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Load demo dataset' })).toBeDisabled();
+      expect((latest().request!.file as File).name).toBe('inquiries.csv');
+
+      // The whole sample fits in one piece; its last row has no line break, so it is still open.
+      await latest().finish(1);
+      expect(within(status).getByRole('status')).toHaveTextContent(/^0.0 of 0.0 MB · 3 rows so far · read in the background/);
+
+      await latest().finish();
+      expect(await screen.findByRole('navigation', { name: 'Sections' })).toBeInTheDocument();
+      expect(screen.getByText('Ignored columns: Notes')).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: 'Reading file' })).not.toBeInTheDocument();
+      expect(latest().terminated).toBe(true);
+    });
+
+    it('cancels: stops the worker, ignores anything it sends later and lets the person choose again', async () => {
+      const user = await startReading();
+      const worker = latest();
+      await user.click(screen.getByRole('button', { name: 'Cancel' }));
+
+      expect(worker.terminated).toBe(true);
+      expect(screen.queryByRole('region', { name: 'Reading file' })).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Choose a CSV file')).toBeEnabled();
+
+      // A result already on its way when the worker was stopped is ignored.
+      worker.send({ id: worker.request!.id, type: 'result', result: { records: [], notes: ['late'] } });
+      expect(screen.queryByRole('navigation', { name: 'Sections' })).not.toBeInTheDocument();
+      expect(screen.queryByText('late')).not.toBeInTheDocument();
+    });
+
+    it('ignores an answer to an older request', async () => {
+      await startReading();
+      const worker = latest();
+      worker.send({ id: worker.request!.id - 1, type: 'error', message: 'old news' });
+      expect(screen.queryByText('old news')).not.toBeInTheDocument();
+      expect(screen.getByRole('region', { name: 'Reading file' })).toBeInTheDocument();
+    });
+
+    it('shows the same error as on the main thread when the file cannot be used', async () => {
+      await startReading(csvFile('colour,size\nred,10'));
+      await latest().finish();
+      expect(screen.getByRole('alert')).toHaveTextContent(/No name or email column/);
+      expect(screen.queryByRole('region', { name: 'Reading file' })).not.toBeInTheDocument();
+    });
+
+    it('reads the file on the page itself if the worker fails, and says so', async () => {
+      await startReading();
+      latest().fail('Worker script failed to load');
+      expect(await screen.findByRole('navigation', { name: 'Sections' })).toBeInTheDocument();
+      expect(screen.getByText(/Background reading is not available \(Worker script failed to load\)/)).toBeInTheDocument();
+      expect(screen.getByText('Ignored columns: Notes')).toBeInTheDocument();
+    });
+
+    it('reads small files without a worker', async () => {
+      FakeImportWorker.all = [];
+      const user = userEvent.setup();
+      render(<App now={NOW} importOptions={{ ...importOptions, threshold: 1024 * 1024 }} />);
+      await user.upload(screen.getByLabelText('Choose a CSV file'), csvFile(SAMPLE));
+      expect(await screen.findByRole('navigation', { name: 'Sections' })).toBeInTheDocument();
+      expect(FakeImportWorker.all).toHaveLength(0);
+    });
+
+    it('refuses files over 20 MB before reading them', async () => {
+      const big = csvFile(SAMPLE);
+      Object.defineProperty(big, 'size', { value: 21 * 1024 * 1024 });
+      await startReading(big);
+      expect(screen.getByRole('alert')).toHaveTextContent('The file is larger than 20 MB.');
+      expect(FakeImportWorker.all).toHaveLength(0);
     });
   });
 });
