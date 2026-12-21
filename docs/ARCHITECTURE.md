@@ -7,7 +7,7 @@ DataSteward is a single-page React application with no backend. All business log
 ```mermaid
 flowchart LR
   F[CSV file] --> P[csv.ts<br/>parseCsv] --> M[mapping.ts<br/>headers → fields]
-  M --> S[(WorkbenchState<br/>records · original · dismissedPairs · audit · undoStack · profile)]
+  M --> S[(WorkbenchState<br/>records · original · dismissedPairs · audit · undoStack · redoStack · profile)]
 
   S --> V[rules.ts<br/>validateAll] --> Q[quality.ts<br/>report + scores]
   S --> D[duplicates.ts<br/>block → score → group]
@@ -21,7 +21,7 @@ flowchart LR
   D --> DU
   DU -->|proposeMerge| MG[merge.ts<br/>survivorship]
   O & I & DU -->|dispatch action| R[store.ts<br/>reducer]
-  H[Header: Undo / Ctrl+Z] -->|undo| R
+  H[Header: Undo / Ctrl+Z · Redo / Ctrl+Shift+Z] -->|undo / redo| R
   J[profile JSON] -->|parseProfile| RU
   RU -->|setProfile| R
   S -. profile .-> V & D
@@ -32,11 +32,12 @@ flowchart LR
 ## Data flow
 
 1. **Import** — `useCsvImport` reads the file (in the import worker from 1 MB, see *Large files*); `importCsvFile` streams its bytes through a UTF-8 `TextDecoder` into `CsvParser`, which turns text into rows (RFC 4180: quoted commas, doubled quotes, line breaks inside quotes, CRLF/LF, Excel BOM; an unclosed quote is rejected rather than guessed). `rowsToRecords` maps headers to the 12 known fields using a synonym list and gives each row a stable ID (`R0001`…).
-2. **State** — `useReducer(reducer)` holds the current records, the untouched imported records (for the "since import" score), dismissed duplicate pairs, the audit log, the undo stack and the active rule profile.
+2. **State** — `useReducer(reducer)` holds the current records, the untouched imported records (for the "since import" score), dismissed duplicate pairs, the audit log, the undo and redo stacks and the active rule profile.
 3. **Derived data** — on every change `App` recomputes, through `useAnalysis`: issues (`validateAll(records, date, profile)`), the quality report, and duplicate groups (`findDuplicatePairs(records, dismissed, profile)`), all in one function, `analyze` in `core/analysis.ts`. The import-time score is recomputed with the current profile too, so "since import" always compares like with like. Nothing derived is stored, so it can never be out of date. For files under 10,000 rows `analyze` runs directly (memoised); for larger ones it runs in a Web Worker (see *Large files* below).
-4. **Actions** — `import`, `applyFixes`, `editField`, `merge`, `mergeBatch`, `dismissPairs`, `setProfile`, `undo`, `reset`. Each returns a new state and appends an audit entry with field-level before/after values. Actions that would change nothing return the same state object (no empty audit entries and no undo step). "Not the same person" on a group is one `dismissPairs` action, so it is one audit entry and one undo step.
+4. **Actions** — `import`, `applyFixes`, `editField`, `merge`, `mergeBatch`, `dismissPairs`, `setProfile`, `undo`, `redo`, `reset`. Each returns a new state and appends an audit entry with field-level before/after values. Actions that would change nothing return the same state object (no empty audit entries and no undo step). "Not the same person" on a group is one `dismissPairs` action, so it is one audit entry and one undo step.
 5. **Rule profile** — the Rules tab edits a *draft* copy of the profile and previews its effect (issue and duplicate counts, per-rule counts) by running the same core functions on the draft. Nothing changes until **Apply**, which dispatches one `setProfile` action. The reducer computes `diffProfiles(old, new)`; no differences → no change, otherwise it appends a `profile` audit entry whose `settings` list each changed setting (`Rule: whitespace`, `on, warning` → `off`). The profile survives a new import and "Start over" because it is configuration, not data; the import entry records which profile was in effect.
 6. **Undo** — the exported `reducer` wraps the internal `apply` function. When an undoable action (`applyFixes`, `editField`, `merge`, `mergeBatch`, `dismissPairs`, `setProfile`) actually changes state, it pushes an `UndoStep` — the `records`, `dismissedPairs` and `profile` *before* the change plus the ID of the audit entry it produced. `undo` pops the newest step, restores those two values and **appends** an `undo` audit entry (`undoes: <id>`, reversed field changes, restored record IDs). The audit log is never edited; the Audit panel derives "Undone by #N" from the `undoes` links. At most 50 steps are kept; `import` and `reset` clear the stack.
+   **Redo** — `undo` also pushes a `RedoStep`: the data as it was *just before the undo* (that is, just after the original change) plus the `UndoStep` it popped. `redo` pops the newest redo step, restores that snapshot, pushes the `UndoStep` back (so the change can be undone again; it still points at the original entry) and appends a `redo` entry (`redoes: <id>`, the original field and setting changes again, record IDs removed again). Restoring a snapshot is exact because only `undo` and `redo` can happen between an undo and its redo: the wrapper empties the redo stack whenever any other undoable action actually changes something (a new branch of history, as in a text editor), and `import`/`reset` clear it. An action that changes nothing returns the same state, so it does not throw away the redo list. The Audit panel's status ("Undone by #N" / "Redone by #N") comes from `undoStatus(audit)`: the latest `undo` or `redo` entry pointing at each change wins.
 7. **Batch merge** — `planBatchMerge(groups, records)` picks the "likely" groups whose records are all joined by likely pairs (`isLikelyConnected`: a breadth-first walk over likely pairs only) and proposes each merge with `proposeMerge`. For each it lists *conflicts*: fields where the records disagree and the value was chosen only because it is newest (`updatedAt` and `source` are excluded — newest is correct for them by definition). `BatchMergeReview` shows the list; the reviewer unticks groups and confirms. That dispatches **one** `mergeBatch` action. The reducer applies the merges in order on a working copy; if any group refers to a missing record or two groups share a record, it returns the old state unchanged (all or nothing). It writes one `batch-merge` audit entry (summary names the first five merges, `recordIds` holds all of them, each change's `source` is prefixed with the surviving ID: `R0226 ← R0300 (most recently updated)`) and, through the same wrapper, one undo step.
 8. **Export** — `recordsToCsv` and `auditToCsv` produce CSV with formula-injection protection; the browser downloads them via a Blob URL.
 
@@ -134,14 +135,16 @@ interface DuplicatePair { key: 'R0001|R0042'; a; b; score: number; level: 'likel
 interface DuplicateGroup { id; recordIds: string[]; pairs: DuplicatePair[]; level; bestScore }
 
 interface AuditEntry {
-  id: number; at: string /* ISO */; action: 'import' | 'auto-fix' | 'merge' | 'batch-merge' | 'dismiss-duplicate' | 'edit' | 'profile' | 'undo';
+  id: number; at: string /* ISO */; action: 'import' | 'auto-fix' | 'merge' | 'batch-merge' | 'dismiss-duplicate' | 'edit' | 'profile' | 'undo' | 'redo';
   recordIds: string[]; summary: string;
-  changes: { field; from; to; source }[];   // source = rule, reviewer, "R0042 (most recently updated)" or "undo of #3"
+  changes: { field; from; to; source }[];   // source = rule, reviewer, "R0042 (most recently updated)", "undo of #3" or "redo of #3"
   undoes?: number;                           // only on 'undo' entries
-  settings?: { setting; from; to }[];        // 'profile' entries and their undos
+  redoes?: number;                           // only on 'redo' entries
+  settings?: { setting; from; to }[];        // 'profile' entries and their undos/redos
 }
 
 interface UndoStep { entryId: number; records: ContactRecord[]; dismissedPairs: string[]; profile: RuleProfile } // state before entry #entryId
+interface RedoStep { entryId: number; records: ContactRecord[]; dismissedPairs: string[]; profile: RuleProfile; undo: UndoStep } // state after #entryId, taken when it was undone
 
 interface RuleProfile {
   version: 1; name: string;
@@ -178,7 +181,9 @@ For each field: ignore empty values; for email, phone and date of birth prefer v
 | Reducer for every change | One place where data changes, each change audited, easy to test; undo is a wrapper around it rather than logic spread across components. |
 | Undo by snapshot, not by replaying inverse operations | Records are immutable, so a snapshot is an array of references (cheap). Inverting a merge by hand would mean rebuilding deleted records; restoring the previous array cannot get it wrong. |
 | Undo appends to the audit log | An audit trail that can be rewritten is not an audit trail. The undo entry says what was reversed and when. |
-| Ctrl+Z ignored inside form fields | While typing, people expect the browser's text undo, not a data undo. |
+| Ctrl+Z ignored inside form fields | While typing, people expect the browser's text undo, not a data undo. The same applies to the redo shortcuts. |
+| Redo by snapshot, cleared by any new change | The redo step keeps the post-change data that undo replaced, so redo is a restore, not a re-run of the action (re-running a merge would need the old choices and could give a different result if anything had changed). Clearing redo on a new change is what makes the restore safe, and it is what people expect from every editor. |
+| Redo is a new audit entry, not "un-undo" | The log stays append-only. A change undone and redone twice shows four entries, and `undoStatus` reads the latest one, so the panel always says where the change stands now. |
 | Derived data with `useMemo`, not stored | Issues, scores and duplicates can never disagree with the records. |
 | Only formatting is auto-fixed | `03/04/2001` could be March or April; a postal code from another province could be a typo in either field. Guessing silently corrupts data, so those wait for a person. |
 | Explainable scores | Every duplicate shows its reasons and every merge value shows its rule — a data steward must be able to justify a merge. |
@@ -213,6 +218,5 @@ The two levels catch different failures. jsdom has no layout engine and no Web W
 
 ## Possible next steps
 
-- Redo (currently an undo is final; the change can be made again by hand).
 - Field-level confidence on merges.
 - Send records back from the import worker in batches (or straight to the analysis worker) to remove the remaining ~0.15 s pause on 20 MB files.

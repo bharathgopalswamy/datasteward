@@ -2,6 +2,7 @@ import { useEffect, useReducer, useState } from 'react';
 import {
   initialState,
   lastUndoable,
+  nextRedoable,
   reducer,
   serializeProfile,
   type ContactField,
@@ -60,21 +61,26 @@ export default function App({ now = () => new Date(), analysisOptions, importOpt
   const at = () => now().toISOString();
   const hasData = state.records.length > 0 || state.audit.length > 0;
   const undoable = lastUndoable(state);
+  const redoable = nextRedoable(state);
 
-  // Ctrl+Z / Cmd+Z undoes the last change, except while typing in a field
-  // (there the browser's own text undo is what the person expects).
+  // Ctrl+Z / Cmd+Z undoes the last change; Ctrl+Shift+Z / Cmd+Shift+Z or Ctrl+Y
+  // redoes it. Not while typing in a field: there the browser's own text undo
+  // is what the person expects.
   useEffect(() => {
-    if (!undoable) return;
+    if (!undoable && !redoable) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() !== 'z' || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      const type = key === 'z' ? (e.shiftKey ? 'redo' : 'undo') : key === 'y' && !e.shiftKey ? 'redo' : undefined;
+      if (!type || (type === 'undo' ? !undoable : !redoable)) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
       e.preventDefault();
-      dispatch({ type: 'undo', at: now().toISOString() });
+      dispatch({ type, at: now().toISOString() });
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [undoable, now]);
+  }, [undoable, redoable, now]);
 
   const handleImport = (fileName: string, records: ContactRecord[], importNotes: string[]) => {
     dispatch({ type: 'import', fileName, records, at: at() });
@@ -114,6 +120,16 @@ export default function App({ now = () => new Date(), analysisOptions, importOpt
               onClick={() => dispatch({ type: 'undo', at: at() })}
             >
               Undo
+            </button>
+            <button
+              type="button"
+              className="btn btn-small"
+              disabled={!redoable}
+              title={redoable ? `Redo: ${redoable.summary} (Ctrl+Shift+Z or Ctrl+Y)` : 'Nothing to redo'}
+              aria-label={redoable ? `Redo: ${redoable.summary}` : 'Redo (nothing to redo)'}
+              onClick={() => dispatch({ type: 'redo', at: at() })}
+            >
+              Redo
             </button>
             <button type="button" className="btn btn-small" onClick={() => { dispatch({ type: 'reset' }); setNotes([]); }}>
               Start over
@@ -185,7 +201,7 @@ export default function App({ now = () => new Date(), analysisOptions, importOpt
             )}
             {tab === 'rules' && (
               <RulesPanel
-                // Remount when the applied profile changes (apply, undo), so the editor shows what is in effect.
+                // Remount when the applied profile changes (apply, undo, redo), so the editor shows what is in effect.
                 key={serializeProfile(profile)}
                 profile={profile}
                 records={state.records}

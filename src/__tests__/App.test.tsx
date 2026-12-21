@@ -129,6 +129,49 @@ describe('App', () => {
     expect(screen.getByRole('region', { name: 'Merge editor' })).toBeInTheDocument();
   });
 
+  it('redoes an undone change from the header button and shows it in the audit log', async () => {
+    const user = await importSample();
+    expect(screen.getByRole('button', { name: 'Redo (nothing to redo)' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: /Apply 4 safe fixes/ }));
+    await user.click(screen.getByRole('button', { name: /^Undo: Applied 4/ }));
+    await user.click(screen.getByRole('button', { name: 'Redo: Applied 4 formatting fixes to 1 record' }));
+    expect(screen.getByRole('button', { name: /Apply 0 safe fixes/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Redo (nothing to redo)' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Undo: Applied 4/ })).toBeEnabled();
+
+    await user.click(screen.getByRole('button', { name: /Audit log/ }));
+    expect(screen.getByText('Redid #2 (Applied 4 formatting fixes to 1 record)')).toBeInTheDocument();
+    expect(screen.getByText('Redone by #4')).toBeInTheDocument();
+    expect(screen.queryByText(/^Undone by/)).not.toBeInTheDocument();
+  });
+
+  it('redoes a merge with Ctrl+Shift+Z and with Ctrl+Y', async () => {
+    const user = await importSample();
+    await user.click(screen.getByRole('button', { name: /^Duplicates/ }));
+    await user.click(screen.getByRole('button', { name: 'Merge into R0001' }));
+
+    await user.keyboard('{Control>}z{/Control}');
+    expect(screen.getByRole('region', { name: 'Merge editor' })).toBeInTheDocument();
+    await user.keyboard('{Control>}{Shift>}z{/Shift}{/Control}');
+    expect(screen.getByRole('heading', { name: 'No duplicates found' })).toBeInTheDocument();
+
+    await user.keyboard('{Control>}z{/Control}');
+    await user.keyboard('{Control>}y{/Control}');
+    expect(screen.getByRole('heading', { name: 'No duplicates found' })).toBeInTheDocument();
+  });
+
+  it('forgets what could be redone once a new change is made', async () => {
+    const user = await importSample();
+    await user.click(screen.getByRole('button', { name: /^Duplicates/ }));
+    await user.click(screen.getByRole('button', { name: 'Merge into R0001' }));
+    await user.click(screen.getByRole('button', { name: /^Undo: Merged/ }));
+    expect(screen.getByRole('button', { name: 'Redo: Merged R0002 into R0001' })).toBeEnabled();
+
+    await user.click(screen.getByRole('button', { name: 'Not the same person' }));
+    expect(screen.getByRole('button', { name: 'Redo (nothing to redo)' })).toBeDisabled();
+  });
+
   it('leaves Ctrl+Z to the browser while typing in a field', async () => {
     const user = await importSample();
     await user.click(screen.getByRole('button', { name: /Apply 4 safe fixes/ }));
