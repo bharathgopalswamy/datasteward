@@ -90,13 +90,31 @@ describe('App', () => {
   it('lets the reviewer pick which value survives', async () => {
     const user = await importSample();
     await user.click(screen.getByRole('button', { name: /^Duplicates/ }));
-    // The newest record's phone is proposed; switch to R0001's and back again.
+    // R0001's phone is proposed (same number, standard format); switch to R0002's and back again.
     await user.click(screen.getByLabelText('Use Phone from R0001'));
     await user.click(screen.getByLabelText('Use Phone from R0002'));
     await user.click(screen.getByRole('button', { name: 'Merge into R0001' }));
     await user.click(screen.getByRole('button', { name: /Audit log/ }));
     await user.click(screen.getByText(/field changes/));
     expect(screen.getByRole('cell', { name: 'R0002 (reviewer choice)' })).toBeInTheDocument();
+  });
+
+  it('keeps the standard spelling when the records hold the same value written differently', async () => {
+    const user = await importSample();
+    await user.click(screen.getByRole('button', { name: /^Duplicates/ }));
+    const editor = screen.getByRole('region', { name: 'Merge editor' });
+    // R0002 is newer but has "AVA", "9025550123", "Nova Scotia" and "b2g2w5".
+    for (const field of ['First name', 'Phone', 'Province', 'Postal code']) {
+      expect(within(editor).getByLabelText(`Use ${field} from R0001`)).toBeChecked();
+      const row = within(editor).getByRole('rowheader', { name: field }).closest('tr')!;
+      expect(row).toHaveTextContent('all agree');
+      expect(row).toHaveTextContent('kept the standard format');
+    }
+    // A real difference still goes to the newest record, with no formatting note.
+    const lastName = within(editor).getByRole('rowheader', { name: 'Last name' }).closest('tr')!;
+    expect(within(editor).getByLabelText('Use Last name from R0002')).toBeChecked();
+    expect(lastName).toHaveTextContent('most recently updated');
+    expect(lastName).not.toHaveTextContent('kept the standard format');
   });
 
   it('remembers "not the same person"', async () => {

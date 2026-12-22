@@ -38,7 +38,7 @@ flowchart LR
 5. **Rule profile** — the Rules tab edits a *draft* copy of the profile and previews its effect (issue and duplicate counts, per-rule counts) by running the same core functions on the draft. Nothing changes until **Apply**, which dispatches one `setProfile` action. The reducer computes `diffProfiles(old, new)`; no differences → no change, otherwise it appends a `profile` audit entry whose `settings` list each changed setting (`Rule: whitespace`, `on, warning` → `off`). The profile survives a new import and "Start over" because it is configuration, not data; the import entry records which profile was in effect.
 6. **Undo** — the exported `reducer` wraps the internal `apply` function. When an undoable action (`applyFixes`, `editField`, `merge`, `mergeBatch`, `dismissPairs`, `setProfile`) actually changes state, it pushes an `UndoStep` — the `records`, `dismissedPairs` and `profile` *before* the change plus the ID of the audit entry it produced. `undo` pops the newest step, restores those two values and **appends** an `undo` audit entry (`undoes: <id>`, reversed field changes, restored record IDs). The audit log is never edited; the Audit panel derives "Undone by #N" from the `undoes` links. At most 50 steps are kept; `import` and `reset` clear the stack.
    **Redo** — `undo` also pushes a `RedoStep`: the data as it was *just before the undo* (that is, just after the original change) plus the `UndoStep` it popped. `redo` pops the newest redo step, restores that snapshot, pushes the `UndoStep` back (so the change can be undone again; it still points at the original entry) and appends a `redo` entry (`redoes: <id>`, the original field and setting changes again, record IDs removed again). Restoring a snapshot is exact because only `undo` and `redo` can happen between an undo and its redo: the wrapper empties the redo stack whenever any other undoable action actually changes something (a new branch of history, as in a text editor), and `import`/`reset` clear it. An action that changes nothing returns the same state, so it does not throw away the redo list. The Audit panel's status ("Undone by #N" / "Redone by #N") comes from `undoStatus(audit)`: the latest `undo` or `redo` entry pointing at each change wins.
-7. **Batch merge** — `planBatchMerge(groups, records)` picks the "likely" groups whose records are all joined by likely pairs (`isLikelyConnected`: a breadth-first walk over likely pairs only) and proposes each merge with `proposeMerge`. For each it lists *conflicts*: fields where the records disagree and the value was chosen only because it is newest (`updatedAt` and `source` are excluded — newest is correct for them by definition). `BatchMergeReview` shows the list; the reviewer unticks groups and confirms. That dispatches **one** `mergeBatch` action. The reducer applies the merges in order on a working copy; if any group refers to a missing record or two groups share a record, it returns the old state unchanged (all or nothing). It writes one `batch-merge` audit entry (summary names the first five merges, `recordIds` holds all of them, each change's `source` is prefixed with the surviving ID: `R0226 ← R0300 (most recently updated)`) and, through the same wrapper, one undo step.
+7. **Batch merge** — `planBatchMerge(groups, records)` picks the "likely" groups whose records are all joined by likely pairs (`isLikelyConnected`: a breadth-first walk over likely pairs only) and proposes each merge with `proposeMerge`. For each it lists *conflicts*: fields where the records disagree and the value was chosen only because it is newest (`updatedAt` and `source` are excluded — newest is correct for them by definition; another spelling of the kept value, compared with `sameValueKey`, is not a conflict). `BatchMergeReview` shows the list; the reviewer unticks groups and confirms. That dispatches **one** `mergeBatch` action. The reducer applies the merges in order on a working copy; if any group refers to a missing record or two groups share a record, it returns the old state unchanged (all or nothing). It writes one `batch-merge` audit entry (summary names the first five merges, `recordIds` holds all of them, each change's `source` is prefixed with the surviving ID: `R0226 ← R0300 (most recently updated)`) and, through the same wrapper, one undo step.
 8. **Export** — `recordsToCsv` and `auditToCsv` produce CSV with formula-injection protection; the browser downloads them via a Blob URL.
 
 ## Large files (Web Workers)
@@ -114,7 +114,7 @@ sequenceDiagram
 | Core | `quality.ts` | Dataset report: average score, clean records, errors, issues by rule, completeness |
 | Core | `similarity.ts` | Jaro–Winkler, Soundex, nickname canonicalisation (built-in list + profile nicknames) |
 | Core | `duplicates.ts` | Blocking keys, pair scoring with reasons, thresholds, union–find grouping |
-| Core | `merge.ts` | Survivorship proposal, survivor ID |
+| Core | `merge.ts` | Survivorship proposal (`sameValueKey`, `isStandardFormat`), survivor ID |
 | Core | `batchMerge.ts` | Which likely groups can be merged in bulk (`isLikelyConnected`), proposed merges and values to check |
 | Core | `store.ts` | Reducer and audit log |
 | Core | `exporters.ts` | Clean-records and audit CSV |
@@ -170,7 +170,23 @@ All fields are strings, as they are in a CSV export; values are interpreted by t
 
 ## Survivorship (merge) rules
 
-For each field: ignore empty values; for email, phone and date of birth prefer valid values; if all remaining values agree keep it; otherwise take the value from the most recently updated record. The reviewer can override any field. The merged record keeps the **oldest** ID so links from other systems to the original ID still resolve; the other IDs and every changed field are in the audit log.
+For each field: ignore empty values; for email, phone and date of birth prefer valid values; if all remaining values agree keep it; otherwise take the value from the most recently updated record. The reviewer can override any field.
+
+**Same value, different spelling.** "Agree" compares values by meaning, not by text: `sameValueKey(field, value)` is the cleaned form for fields that have one (phone digits, province code, postal code, ISO date, lower-case email) and otherwise the text in lower case with spaces collapsed. Once the winning value is decided (by agreement or by recency), the merge keeps the spelling of it that passes `isStandardFormat` (the same checks the validation rules use), newest first; if no spelling is standard, the newest. The choice is marked `standardFormat: true`, the editor shows "kept the standard format", and the audit source reads `R0226 (all agree, standard format)`.
+
+```mermaid
+flowchart LR
+  V[non-empty, valid values<br/>newest first] --> K{one meaning?<br/>sameValueKey}
+  K -- yes --> A[rule: all agree]
+  K -- no --> N[rule: most recently updated<br/>meaning of the newest value]
+  A --> S[spellings of that meaning]
+  N --> S
+  S --> F{a standard spelling?<br/>isStandardFormat}
+  F -- yes --> P[keep newest standard spelling<br/>standardFormat: true if not the newest text]
+  F -- no --> Q[keep newest spelling]
+```
+
+Before this rule, a merge of a clean record with a newer copy typed in capitals copied "NOAH" over "Noah" (3 of the 45 demo groups), and in the test sample a clean survivor received "9025550123", "Nova Scotia" and "b2g2w5", so merging made the data worse and the fixes had to be applied again. The merged record keeps the **oldest** ID so links from other systems to the original ID still resolve; the other IDs and every changed field are in the audit log.
 
 ## Key decisions
 
@@ -201,6 +217,8 @@ For each field: ignore empty values; for email, phone and date of birth prefer v
 | Severity lives in the profile, not in each check | `DEFAULT_SEVERITY` is the single source; the checks only say *what* is wrong. |
 | Bulk merge only where every link is "likely" | Union–find can chain A≈B (likely) and B≈C (possible) into one "likely" group. Merging that in bulk would let one weak link pull a different person in, so such groups are held back for the one-by-one editor. |
 | Show what a bulk merge would drop, not just what it keeps | "Newest wins" is right for a phone number but can be wrong for a name (a typo or swapped names in the newer copy). Listing dropped values per group turns a blind bulk action into a quick review. |
+| Spelling is chosen after meaning, never instead of it | Format only breaks ties between spellings of the value that already won. A newer, different value ("NURSING" vs "Computer Science") still wins even if badly formatted, because recency is evidence about the person and formatting is not. |
+| Pick an existing spelling, don't generate one | If no copy is in the standard format, the merge keeps the newest text instead of calling `normalizeName`. Every merged value can be traced to a record in the audit log, and the existing safe fixes still clean it up visibly. |
 | Batch = one action, all or nothing | One audit entry and one undo step, matching how the reviewer thinks about it ("I merged the likely ones"). Partial application on an error would leave a state nobody reviewed. |
 | Deterministic demo data | A seeded generator gives identical screenshots and tests, and guarantees no real people. |
 
@@ -208,7 +226,7 @@ For each field: ignore empty values; for email, phone and date of birth prefer v
 
 | Suite | Environment | Covers |
 |---|---|---|
-| `src/core/__tests__` | Vitest (jsdom) | Parsing, mapping, normalisation, rules, scores, similarity, duplicates, survivorship, batch-merge planning, reducer + audit, exports, demo data |
+| `src/core/__tests__` | Vitest (jsdom) | Parsing, mapping, normalisation, rules, scores, similarity, duplicates, survivorship (incl. 300 generated merges for the standard-format rule), batch-merge planning, reducer + audit, exports, demo data |
 | `src/__tests__/App.test.tsx` | React Testing Library | End-to-end user flows with a fixed clock, including the large-file flows with fake analysis and import workers |
 | `src/core/__tests__/importCsv.test.ts`, `csv.test.ts` | Vitest | Streaming parser at every split point, UTF-8 pieces, progress, worker protocol |
 | `src/__tests__/useAnalysis.test.tsx` | React Testing Library (`renderHook`) | Main thread vs worker, progress, cancellation of stale runs, unmount, fallback on worker errors |
@@ -218,5 +236,5 @@ The two levels catch different failures. jsdom has no layout engine and no Web W
 
 ## Possible next steps
 
-- Field-level confidence on merges.
+- Field-level confidence on merges (the standard-format rule is a first step: the reviewer now sees *why* a spelling was kept).
 - Send records back from the import worker in batches (or straight to the analysis worker) to remove the remaining ~0.15 s pause on 20 MB files.

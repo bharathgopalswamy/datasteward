@@ -129,7 +129,7 @@ function mergeInto(records: ContactRecord[], ids: string[], choices: FieldChoice
     removed,
     changes: choices
       .filter((c) => c.value !== survivor[c.field])
-      .map((c) => ({ field: c.field, from: survivor[c.field], to: c.value, source: `${c.fromRecordId} (${c.rule})` })),
+      .map((c) => ({ field: c.field, from: survivor[c.field], to: c.value, source: `${c.fromRecordId} (${c.rule}${c.standardFormat ? ', standard format' : ''})` })),
   };
 }
 

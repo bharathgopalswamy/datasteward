@@ -169,7 +169,10 @@ function MergeEditor({ group, records, onMerge, onDismiss }: EditorProps) {
                       </label>
                     </td>
                   ))}
-                  <td className="small muted">{distinct ? choice.rule : ''}</td>
+                  <td className="small muted">
+                    {distinct ? choice.rule : ''}
+                    {distinct && choice.standardFormat && <span className="block">kept the standard format</span>}
+                  </td>
                 </tr>
               );
             })}
