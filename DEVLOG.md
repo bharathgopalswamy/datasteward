@@ -4,6 +4,49 @@ What changed, why, and what to understand about it. Each entry ends with intervi
 
 ---
 
+## 2026-12-22 — Merges keep the standard spelling of a value ("Noah", not "NOAH")
+
+### What changed
+
+| Area | What | Files |
+|---|---|---|
+| Survivorship | Values are compared by **meaning**: `sameValueKey` uses the cleaned form where a field has one (phone digits, province code, postal code, ISO date, lower-case email) and otherwise ignores case and extra spaces. After the winning value is decided (all agree, or most recently updated), the merge keeps the spelling that passes `isStandardFormat`, newest first; if none does, the newest. Such choices carry `standardFormat: true` | `src/core/merge.ts` |
+| Batch review | "Values to check" no longer lists another spelling of the kept value (e.g. "902.555.0123" when "(902) 555-0123" is kept) | `src/core/batchMerge.ts` |
+| Audit | The field change's source says so: `R0226 (all agree, standard format)` | `src/core/store.ts` |
+| UI | Merge editor Rule column adds "kept the standard format" under the rule | `src/components/DuplicatesPanel.tsx` |
+| Tests | +33 (192 → 225): key and format checks for every field type (table-driven, and checked against the validation rules), Noah/NOAH, phone/province/postal spellings, newest value still wins over a better-formatted different value, no standard spelling → newest, several standard spellings → newest of them, audit source, batch "values to check", the three demo groups, 300 generated merges (kept value always comes from a record, marked values are always standard, record order doesn't matter), and the editor note in the UI | `src/core/__tests__/merge.test.ts`, `src/__tests__/App.test.tsx` |
+| Docs | README (Merge row, screenshot 19, testing), ARCHITECTURE (rule, flowchart, 2 decisions) | `README.md`, `docs/ARCHITECTURE.md`, `docs/screenshots/19-merge-standard-format.png` |
+
+### Why
+"Most recently updated" was applied to text, not meaning. In the demo data, R0300 ("NOAH", updated 23 March) won over R0226 ("Noah", 13 March), so merging copied the capitals onto a clean record. The same happened in 3 of the 45 demo groups (Noah, Leah, Omar). In the test sample it was worse: a clean survivor received "9025550123", "Nova Scotia" and "b2g2w5" from its newer copy, so merging made the data less clean and the safe fixes had to be applied again.
+
+### Key concepts
+
+**Meaning vs spelling.** Two values are the same if they mean the same thing: "(902) 555-0123" and "902.555.0123" are one phone number. The merge first decides *which value* survives (agreement, else recency), then *how to write it*. Formatting is only a tie-breaker between spellings of the winning value; it never beats a newer, different value, because recency says something about the person and formatting doesn't.
+
+**One definition of "standard".** `isStandardFormat` reuses the normalisers the validation rules use, and a test checks that a value is standard exactly when the rules raise no formatting issue for it. If a rule changes, the merge follows.
+
+**Choose, don't invent.** When no copy is standard ("noah" and "NOAH"), the merge keeps the newest text instead of generating "Noah". Every merged value can be traced to a record in the audit log; the safe fixes then clean it up as a separate, visible step.
+
+**Property-based testing (lightweight).** Besides examples, a test generates 300 random merges from a few spellings and checks rules that must always hold: the kept text exists in the record it is attributed to, anything marked standard really is, and shuffling the records doesn't change the result.
+
+### Verified
+- `npm run lint`, `npm run typecheck`: clean
+- `npm test`: 225/225; `src/core` 98.1 % statements, 99.3 % lines; `merge.ts` 100 % lines
+- The new tests fail against the previous code (28 failures)
+- `npm run build`: succeeds; `npm run test:e2e`: 12/12
+- Production build in Chromium: demo group R0226/R0300 proposes "Noah" with "kept the standard format"; no console errors. Batch review still offers 40 likely groups, 33 with values to check (the demo's spelling-only differences were already excluded there, case-insensitively)
+
+### Practice questions
+1. Why decide the winning value before choosing its spelling, instead of preferring well-formatted values outright?
+2. "Nova Scotia" and "NS": why compare them by a key instead of by text, and which fields can't have such a key?
+3. Why keep "NOAH" rather than generate "Noah" when no record has the standard spelling?
+4. How does the test that compares `isStandardFormat` with the validation rules protect you when a rule changes?
+5. What does the 300-merge generated test check that the example tests don't?
+6. The audit log says `R0226 (all agree, standard format)`. Why record that instead of just the new value?
+
+---
+
 ## 2026-12-16 — Redo (Ctrl+Shift+Z / Ctrl+Y), with an append-only audit trail
 
 ### What changed

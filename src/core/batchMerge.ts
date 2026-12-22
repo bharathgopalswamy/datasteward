@@ -1,5 +1,5 @@
 import type { DuplicateGroup } from './duplicates';
-import { proposeMerge, survivorId, type FieldChoice } from './merge';
+import { proposeMerge, sameValueKey, survivorId, type FieldChoice } from './merge';
 import type { ContactField, ContactRecord } from './types';
 
 /** One group offered for "merge all likely", with the merge the survivorship rules propose. */
@@ -81,7 +81,10 @@ export function planBatchMerge(groups: DuplicateGroup[], records: ContactRecord[
         field: c.field,
         kept: c.value,
         fromRecordId: c.fromRecordId,
-        dropped: [...new Set(rs.map((r) => r[c.field]).filter((v) => v.trim() && v.trim().toLowerCase() !== c.value.trim().toLowerCase()))],
+        // Another spelling of the kept value ("NOAH" for "Noah") is not a value lost.
+        dropped: [
+          ...new Set(rs.map((r) => r[c.field]).filter((v) => v.trim() && sameValueKey(c.field, v) !== sameValueKey(c.field, c.value))),
+        ],
       }));
     candidates.push({
       groupId: group.id,
