@@ -4,6 +4,52 @@ What changed, why, and what to understand about it. Each entry ends with intervi
 
 ---
 
+## 2026-12-24 — Field-level merge confidence, with hints for swapped names, nicknames and typos
+
+Stacked on PR #10 (standard-spelling survivorship): it uses `sameValueKey` from that PR to count which records hold the same value.
+
+### What changed
+
+| Area | What | Files |
+|---|---|---|
+| Confidence | New module. `fieldConfidence(choice, records)` rates each merged value **high** (all records agree, only one has a value, empty everywhere, or newest-wins by definition), **medium** (more than half of the records back it, or it is the only valid value), **low** (the newest value won alone; half or fewer hold it) or **reviewed** (picked by hand), with `agreeing` / `filled` counts and a one-line reason. `mergeConfidence` gives the merge's lowest level and the fields to check, lowest first | `src/core/confidence.ts` |
+| Hints | `disagreementHint` names the pattern behind a medium/low field: first and last names **swapped** between two records, a **nickname** of the same first name (built-in list), or a **likely typo** (Jaro–Winkler ≥ 0.9, text fields only) | `src/core/confidence.ts` |
+| Batch planning | Each candidate carries its `confidence`; each value to check carries `agreeing` / `filled`. `NOT_CONFLICTS` moved to `merge.ts` (it is a survivorship fact, and the move avoids a circular import) | `src/core/batchMerge.ts`, `src/core/merge.ts` |
+| Audit | Medium and low values say so in the change's source: `R0002 (most recently updated; low confidence: 1 of 2 records)` | `src/core/store.ts` |
+| Merge editor | "Rule and confidence" column: rule, badge ("low confidence · 1 of 3"), hint; a summary line above the table ("Merge confidence: low. Check these 3 fields before merging: …") that updates as the reviewer picks values. Value cells wrap long text so the column fits a laptop screen without sideways scrolling | `src/components/DuplicatesPanel.tsx`, `src/index.css` |
+| Batch review | Confidence column per group, "n of m records" and hints under each value to check, "N low confidence" in the toolbar and **Untick low-confidence groups** | `src/components/BatchMergeReview.tsx` |
+| Tests | +25 unit/component tests (225 → 250): every level and its boundaries (2–2 tie is low; invalid values make the valid one medium, also when the valid ones agree), reviewed fields don't lower the merge, the three hints and when no hint is given, the audit note, invariants over **every demo duplicate group**; UI: badges, hint, summary, reviewer pick → "reviewed", audit cell, batch column and untick button. +2 Playwright tests (12 → 14) on the production build | `src/core/__tests__/confidence.test.ts`, `src/__tests__/App.test.tsx`, `e2e/merge-confidence.spec.ts`, updated `batchMerge.test.ts`, `merge.test.ts` |
+| Docs | README (Merge, Merge all likely, Audit rows; screenshots 20 and 21; testing), ARCHITECTURE (confidence section, 4 decisions, next steps) | `README.md`, `docs/ARCHITECTURE.md`, `docs/screenshots/20-merge-confidence.png`, `docs/screenshots/21-batch-confidence.png` |
+
+### Why
+The survivorship rules always return *a* value, and before this change the reviewer saw only the rule name. "Most recently updated" looked the same whether two of three records agreed with it or the newest copy was the only one, and whether the newer value was a real change (new program) or a typo ("MacDonlad"). In the demo, the newest-wins rule keeps a misspelled surname in several groups and keeps first and last names swapped in eight. A data steward needs to know where the evidence is thin before confirming 40 merges at once.
+
+### Key concepts
+
+**Evidence, not a vote.** Confidence counts how many records hold the kept value (by meaning, so "Nursing" and "NURSING" count together) but does not change the value. A majority vote would be another survivorship rule, and an older majority is not automatically right: people do change program. Showing "1 of 3" lets the reviewer decide.
+
+**Why pairs are low.** With two records that disagree there is no majority, only recency. Most demo duplicates are pairs, so 38 of the 45 groups are low overall. That sounds harsh, but those are the merges where a newer typo or a swapped name would be copied in silently.
+
+**Invariants as tests.** Besides examples, one test runs every duplicate group in the demo data and checks rules that must always hold: a value kept only because it is newest is never "high"; when every filled record agrees it is always "high"; a hint only appears on medium or low; the merge is "high" exactly when there is nothing to check.
+
+**A pure function in the core, rendered twice.** `mergeConfidence` knows nothing about React. The editor recomputes it with `useMemo` whenever the reviewer changes a choice, the batch planner computes it once per group, and the reducer uses `fieldConfidence` for the audit note: one definition, three uses.
+
+### Verified
+- `npm run lint`, `npm run typecheck`: clean
+- `npm test`: 250/250; `confidence.ts` 100 % statements, branches, functions and lines; `src/core` 98.3 % statements, 99.3 % lines
+- `npm run build`: succeeds; `npm run test:e2e`: 14/14 (Chromium, production build)
+- In Chromium on the demo data: batch review shows 40 likely groups, 33 with values to check, 33 low confidence; group R0081/R0301/R0307 shows medium (First name, 2 of 3) and low (Last name, Program) with the swapped-name hint; the merge table fits at 1280 px without horizontal scrolling
+
+### Practice questions
+1. Why does confidence describe the evidence instead of changing which value is kept?
+2. Two records disagree on a surname. Why is that "low" and not "medium"? What would you lose by calling it medium?
+3. How does `sameValueKey` from the previous PR make the "2 of 3" count correct?
+4. What does the invariant test over the demo data protect against that the example tests don't?
+5. Why write "low confidence: 1 of 2 records" into the audit log, and why nothing for high confidence?
+6. The swapped-name hint fires. Why doesn't the tool just swap the names back automatically?
+
+---
+
 ## 2026-12-22 — Merges keep the standard spelling of a value ("Noah", not "NOAH")
 
 ### What changed

@@ -1,4 +1,5 @@
 import { pairKey } from './duplicates';
+import { confidenceNote, fieldConfidence } from './confidence';
 import { buildMergedRecord, survivorId, type FieldChoice } from './merge';
 import { DEFAULT_PROFILE, diffProfiles, type RuleProfile } from './profile';
 import { CONTACT_FIELDS, type AuditEntry, type ContactRecord, type FieldChange, type Issue } from './types';
@@ -129,7 +130,13 @@ function mergeInto(records: ContactRecord[], ids: string[], choices: FieldChoice
     removed,
     changes: choices
       .filter((c) => c.value !== survivor[c.field])
-      .map((c) => ({ field: c.field, from: survivor[c.field], to: c.value, source: `${c.fromRecordId} (${c.rule}${c.standardFormat ? ', standard format' : ''})` })),
+      .map((c) => {
+        // The audit log keeps how sure the rules were, so a later check can find
+        // the merged values that rested on "newest wins" alone.
+        const note = confidenceNote(fieldConfidence(c, toMerge));
+        const detail = [c.rule, c.standardFormat ? 'standard format' : ''].filter(Boolean).join(', ');
+        return { field: c.field, from: survivor[c.field], to: c.value, source: `${c.fromRecordId} (${detail}${note ? `; ${note}` : ''})` };
+      }),
   };
 }
 

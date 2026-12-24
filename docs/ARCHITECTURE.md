@@ -115,7 +115,8 @@ sequenceDiagram
 | Core | `similarity.ts` | Jaro–Winkler, Soundex, nickname canonicalisation (built-in list + profile nicknames) |
 | Core | `duplicates.ts` | Blocking keys, pair scoring with reasons, thresholds, union–find grouping |
 | Core | `merge.ts` | Survivorship proposal (`sameValueKey`, `isStandardFormat`), survivor ID |
-| Core | `batchMerge.ts` | Which likely groups can be merged in bulk (`isLikelyConnected`), proposed merges and values to check |
+| Core | `batchMerge.ts` | Which likely groups can be merged in bulk (`isLikelyConnected`), proposed merges, values to check and their confidence |
+| Core | `confidence.ts` | `fieldConfidence` / `mergeConfidence` (high, medium, low, reviewed; support "n of m"), `disagreementHint` (swapped names, nickname, likely typo), `confidenceNote` for the audit log |
 | Core | `store.ts` | Reducer and audit log |
 | Core | `exporters.ts` | Clean-records and audit CSV |
 | Core | `demoData.ts` | Seeded generator of fictional inquiries with realistic defects and duplicates |
@@ -188,6 +189,21 @@ flowchart LR
 
 Before this rule, a merge of a clean record with a newer copy typed in capitals copied "NOAH" over "Noah" (3 of the 45 demo groups), and in the test sample a clean survivor received "9025550123", "Nova Scotia" and "b2g2w5", so merging made the data worse and the fixes had to be applied again. The merged record keeps the **oldest** ID so links from other systems to the original ID still resolve; the other IDs and every changed field are in the audit log.
 
+### Field-level confidence
+
+The survivorship rules always produce *a* value; confidence says how much evidence is behind it, so the reviewer looks at the right fields first. It is computed from the records and the choice, after the rules have run, and never changes the choice.
+
+| Level | When | Example |
+|---|---|---|
+| high | Every filled record agrees (by `sameValueKey`), only one record has a value, the field is empty everywhere, or the field is newest-wins by definition (`NOT_CONFLICTS`: Last updated, Source) | "(902) 555-0123" and "9025550123" |
+| medium | The records disagree, but more than half of them hold the kept value; or the kept value is the only valid one (the others are invalid emails, phone numbers or dates) | "Nursing", "NURSING", "Computer Science" → 2 of 3 |
+| low | The records disagree and the kept value won only because it is the newest: half or fewer of the records hold it (a 2–2 tie is low) | "MacDonald" (older) vs "MacDonlad" (newer) |
+| reviewed | A person picked the value in the merge editor; it no longer counts against the merge | |
+
+The merge's overall level is the lowest of the decided fields. `toCheck` lists the medium and low fields, lowest first. For medium and low fields, `disagreementHint` looks at the values that were not kept and names the pattern when it can: the first and last names swapped between two records (compared with `nameKey`), a nickname of the same first name (`canonicalFirstName`), or a likely typo (Jaro–Winkler ≥ 0.9 on the letters, text fields only). The merge editor shows a badge and hint per differing field and a summary line; the batch review shows each group's level, "n of m records" per value to check, and can untick the low groups; the audit source adds `; low confidence: 1 of 2 records` (high and reviewed add nothing).
+
+In the demo data most duplicate groups are pairs, and a pair that disagrees can't have a majority, so 38 of the 45 groups are low overall; medium appears in groups of three or more and where one copy has an invalid value.
+
 ## Key decisions
 
 | Decision | Why |
@@ -219,6 +235,10 @@ Before this rule, a merge of a clean record with a newer copy typed in capitals 
 | Show what a bulk merge would drop, not just what it keeps | "Newest wins" is right for a phone number but can be wrong for a name (a typo or swapped names in the newer copy). Listing dropped values per group turns a blind bulk action into a quick review. |
 | Spelling is chosen after meaning, never instead of it | Format only breaks ties between spellings of the value that already won. A newer, different value ("NURSING" vs "Computer Science") still wins even if badly formatted, because recency is evidence about the person and formatting is not. |
 | Pick an existing spelling, don't generate one | If no copy is in the standard format, the merge keeps the newest text instead of calling `normalizeName`. Every merged value can be traced to a record in the audit log, and the existing safe fixes still clean it up visibly. |
+| Confidence describes the evidence, it does not vote | Majority voting would be a different survivorship rule, and an old majority is not always right (a person can change program). Keeping the rule and showing "1 of 3 records hold this value" lets the reviewer decide with the facts in front of them. |
+| A pair that disagrees is "low", not "medium" | With two records there is no tie-breaker other than recency. Calling that medium would hide exactly the cases (a newer typo, swapped names) the batch review exists to catch. |
+| Hints name a pattern, they don't fix it | "Dan and Daniel are forms of the same first name" helps the reviewer choose; switching to the formal name automatically would be a guess about what the person prefers to be called. |
+| Low confidence goes into the audit source | Months later, someone checking a bad record can search the audit CSV for "low confidence" and see the merge rested on recency alone. |
 | Batch = one action, all or nothing | One audit entry and one undo step, matching how the reviewer thinks about it ("I merged the likely ones"). Partial application on an error would leave a state nobody reviewed. |
 | Deterministic demo data | A seeded generator gives identical screenshots and tests, and guarantees no real people. |
 
@@ -226,15 +246,15 @@ Before this rule, a merge of a clean record with a newer copy typed in capitals 
 
 | Suite | Environment | Covers |
 |---|---|---|
-| `src/core/__tests__` | Vitest (jsdom) | Parsing, mapping, normalisation, rules, scores, similarity, duplicates, survivorship (incl. 300 generated merges for the standard-format rule), batch-merge planning, reducer + audit, exports, demo data |
+| `src/core/__tests__` | Vitest (jsdom) | Parsing, mapping, normalisation, rules, scores, similarity, duplicates, survivorship (incl. 300 generated merges for the standard-format rule), field-level confidence (levels, boundaries, hints, invariants over every demo group), batch-merge planning, reducer + audit, exports, demo data |
 | `src/__tests__/App.test.tsx` | React Testing Library | End-to-end user flows with a fixed clock, including the large-file flows with fake analysis and import workers |
 | `src/core/__tests__/importCsv.test.ts`, `csv.test.ts` | Vitest | Streaming parser at every split point, UTF-8 pieces, progress, worker protocol |
 | `src/__tests__/useAnalysis.test.tsx` | React Testing Library (`renderHook`) | Main thread vs worker, progress, cancellation of stale runs, unmount, fallback on worker errors |
-| `e2e/*.spec.ts` | Playwright, Chromium, production build served by `vite preview` | Demo workflow, file import and export downloads, the large demo through the real worker bundle, a 4 MB upload through both real workers, the 20 MB limit, phone-width layout; fails on any console error |
+| `e2e/*.spec.ts` | Playwright, Chromium, production build served by `vite preview` | Demo workflow, file import and export downloads, the large demo through the real worker bundle, a 4 MB upload through both real workers, the 20 MB limit, merge confidence in the editor and batch review, phone-width layout; fails on any console error |
 
 The two levels catch different failures. jsdom has no layout engine and no Web Workers, so component tests cannot see a page that scrolls sideways on a phone or a worker file that the build forgot to emit. The browser tests are kept few and broad (one per user journey) and check outcomes that follow from the fixed demo seed (454 records, "records − groups" after a batch merge) rather than every number, so a rule change doesn't break them.
 
 ## Possible next steps
 
-- Field-level confidence on merges (the standard-format rule is a first step: the reviewer now sees *why* a spelling was kept).
+- Sort the batch review by confidence, and offer a one-click "swap first and last name" fix when the swap hint fires (it would be a new, audited edit, not part of the merge).
 - Send records back from the import worker in batches (or straight to the analysis worker) to remove the remaining ~0.15 s pause on 20 MB files.

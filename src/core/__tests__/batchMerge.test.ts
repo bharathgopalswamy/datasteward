@@ -70,8 +70,8 @@ describe('planBatchMerge', () => {
   it('lists the values the newest-wins rule would drop, ignoring last-updated and source', () => {
     const [avaPlan, liamPlan] = planBatchMerge([ava, liam], RECORDS).candidates;
     expect(avaPlan.conflicts).toEqual([
-      { field: 'lastName', kept: 'MacDonlad', fromRecordId: 'R2', dropped: ['MacDonald'] },
-      { field: 'program', kept: 'Nursing', fromRecordId: 'R2', dropped: ['Computer Science'] },
+      { field: 'lastName', kept: 'MacDonlad', fromRecordId: 'R2', dropped: ['MacDonald'], agreeing: 1, filled: 2 },
+      { field: 'program', kept: 'Nursing', fromRecordId: 'R2', dropped: ['Computer Science'], agreeing: 1, filled: 2 },
     ]);
     // Liam's records only differ in a blank phone (filled from the other record) and the timestamp.
     expect(liamPlan.conflicts).toEqual([]);
@@ -111,7 +111,7 @@ describe('reducer: mergeBatch', () => {
       recordIds: ['R1', 'R2', 'R3', 'R4'],
       summary: 'Merged 2 duplicate groups (4 records → 2): R2 into R1; R4 into R3',
     });
-    expect(entry.changes).toContainEqual({ field: 'program', from: 'Computer Science', to: 'Nursing', source: 'R1 ← R2 (most recently updated)' });
+    expect(entry.changes).toContainEqual({ field: 'program', from: 'Computer Science', to: 'Nursing', source: 'R1 ← R2 (most recently updated; low confidence: 1 of 2 records)' });
     expect(entry.changes).toContainEqual({ field: 'updatedAt', from: '2026-02-01T00:00:00Z', to: '2026-03-01T00:00:00Z', source: 'R3 ← R4 (most recently updated)' });
   });
 

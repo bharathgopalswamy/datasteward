@@ -2,14 +2,26 @@ import { useMemo, useState } from 'react';
 import {
   CONTACT_FIELDS,
   FIELD_LABELS,
+  mergeConfidence,
   planBatchMerge,
   proposeMerge,
   survivorId,
   type ContactRecord,
   type DuplicateGroup,
   type FieldChoice,
+  type FieldConfidence,
 } from '../core';
 import { BatchMergeReview } from './BatchMergeReview';
+
+/** Badge for one field's confidence: level and how many records back the kept value. */
+export function ConfidenceBadge({ c }: { c: FieldConfidence }) {
+  return (
+    <span className={`badge badge-plain conf-${c.level}`} title={c.reason}>
+      {c.level === 'reviewed' ? 'reviewed' : `${c.level} confidence`}
+      {c.filled > 1 && ` · ${c.agreeing} of ${c.filled}`}
+    </span>
+  );
+}
 
 interface Props {
   records: ContactRecord[];
@@ -116,6 +128,7 @@ function MergeEditor({ group, records, onMerge, onDismiss }: EditorProps) {
   const [choices, setChoices] = useState<FieldChoice[]>(proposal);
   const keepId = survivorId(records.map((r) => r.id));
   const reasons = [...new Set(group.pairs.flatMap((p) => p.reasons))];
+  const confidence = useMemo(() => mergeConfidence(choices, records), [choices, records]);
 
   const choose = (field: (typeof CONTACT_FIELDS)[number], record: ContactRecord) =>
     setChoices((current) =>
@@ -134,6 +147,15 @@ function MergeEditor({ group, records, onMerge, onDismiss }: EditorProps) {
         <span className={`badge badge-${group.level}`}>{group.level}</span>
       </div>
 
+      <p className={`alert conf-summary conf-summary-${confidence.overall}`} role="status">
+        <strong>Merge confidence: {confidence.overall}.</strong>{' '}
+        {confidence.toCheck.length === 0
+          ? 'The records agree on every value the rules decided, or a reviewer chose it.'
+          : `Check ${confidence.toCheck.length === 1 ? 'this field' : `these ${confidence.toCheck.length} fields`} before merging: ${confidence.toCheck
+              .map((f) => FIELD_LABELS[f.field])
+              .join(', ')}.`}
+      </p>
+
       <div className="table-wrap">
         <table className="table merge-table">
           <thead>
@@ -145,15 +167,16 @@ function MergeEditor({ group, records, onMerge, onDismiss }: EditorProps) {
                   {r.id === keepId && <small> (keeps ID)</small>}
                 </th>
               ))}
-              <th scope="col">Rule</th>
+              <th scope="col">Rule and confidence</th>
             </tr>
           </thead>
           <tbody>
             {CONTACT_FIELDS.map((field) => {
               const choice = choices.find((c) => c.field === field)!;
               const distinct = new Set(records.map((r) => r[field])).size > 1;
+              const conf = confidence.fields.find((f) => f.field === field)!;
               return (
-                <tr key={field} className={distinct ? 'differs' : ''}>
+                <tr key={field} className={distinct ? `differs differs-${conf.level}` : ''}>
                   <th scope="row">{FIELD_LABELS[field]}</th>
                   {records.map((r) => (
                     <td key={r.id}>
@@ -170,8 +193,16 @@ function MergeEditor({ group, records, onMerge, onDismiss }: EditorProps) {
                     </td>
                   ))}
                   <td className="small muted">
-                    {distinct ? choice.rule : ''}
-                    {distinct && choice.standardFormat && <span className="block">kept the standard format</span>}
+                    {distinct && (
+                      <>
+                        {choice.rule}
+                        {choice.standardFormat && <span className="block">kept the standard format</span>}
+                        <span className="block">
+                          <ConfidenceBadge c={conf} />
+                        </span>
+                        {conf.hint && <span className="block conf-hint">{conf.hint}</span>}
+                      </>
+                    )}
                   </td>
                 </tr>
               );

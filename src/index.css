@@ -149,8 +149,20 @@ p { margin: 0 0 12px; }
 .group.selected { border-color: var(--accent); background: var(--accent-soft); }
 .merge-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 8px; }
 .merge-head .badge { flex: none; }
-.merge-table td { min-width: 150px; }
+.merge-table td { min-width: 110px; }
+.merge-table .pick .mono { overflow-wrap: anywhere; }
+/* Rule and confidence column: wide enough for the badge, wraps the hint. */
+.merge-table td:last-child { min-width: 170px; width: 190px; }
 .merge-table tr.differs { background: #fffbf0; }
+.merge-table tr.differs-low { background: #fff3ef; }
+/* Field-level merge confidence */
+.conf-high { background: var(--accent-soft); color: var(--accent); }
+.conf-medium { background: var(--warning-soft); color: var(--warning); }
+.conf-low { background: var(--error-soft); color: var(--error); }
+.conf-reviewed { background: var(--info-soft); color: var(--text); }
+.conf-hint { margin-top: 2px; color: var(--text); }
+.conf-summary-medium { background: var(--warning-soft); }
+.conf-summary-low { background: var(--error-soft); }
 .pick { display: flex; align-items: flex-start; gap: 6px; cursor: pointer; }
 .pick input { margin-top: 3px; accent-color: var(--accent); }
 .batch-list { max-height: 560px; overflow-y: auto; }

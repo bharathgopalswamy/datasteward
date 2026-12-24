@@ -9,6 +9,7 @@ export * from './similarity';
 export * from './duplicates';
 export * from './merge';
 export * from './batchMerge';
+export * from './confidence';
 export * from './store';
 export * from './exporters';
 export * from './demoData';
