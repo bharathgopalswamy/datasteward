@@ -117,6 +117,33 @@ describe('App', () => {
     expect(lastName).not.toHaveTextContent('kept the standard format');
   });
 
+  it('shows field-level confidence, names likely typos and updates when the reviewer decides', async () => {
+    const user = await importSample();
+    await user.click(screen.getByRole('button', { name: /^Duplicates/ }));
+    const editor = screen.getByRole('region', { name: 'Merge editor' });
+    // Only the surname really differs: MacDonald (older) vs MacDonlad (newer, kept by newest-wins).
+    expect(within(editor).getByRole('status')).toHaveTextContent('Merge confidence: low. Check this field before merging: Last name.');
+    const lastName = within(editor).getByRole('rowheader', { name: 'Last name' }).closest('tr')!;
+    expect(lastName).toHaveTextContent('low confidence · 1 of 2');
+    expect(lastName).toHaveTextContent('MacDonald and MacDonlad are spelled almost the same: one may be a typo.');
+    // Values written differently but meaning the same are high confidence.
+    const phone = within(editor).getByRole('rowheader', { name: 'Phone' }).closest('tr')!;
+    expect(phone).toHaveTextContent('high confidence · 2 of 2');
+
+    await user.click(within(editor).getByLabelText('Use Last name from R0001'));
+    expect(lastName).toHaveTextContent('reviewed · 1 of 2');
+    expect(within(editor).getByRole('status')).toHaveTextContent('Merge confidence: high.');
+  });
+
+  it('records low-confidence values in the audit log', async () => {
+    const user = await importSample();
+    await user.click(screen.getByRole('button', { name: /^Duplicates/ }));
+    await user.click(screen.getByRole('button', { name: 'Merge into R0001' }));
+    await user.click(screen.getByRole('button', { name: /Audit log/ }));
+    await user.click(screen.getByText(/field changes/));
+    expect(screen.getByRole('cell', { name: 'R0002 (most recently updated; low confidence: 1 of 2 records)' })).toBeInTheDocument();
+  });
+
   it('remembers "not the same person"', async () => {
     const user = await importSample();
     await user.click(screen.getByRole('button', { name: /^Duplicates/ }));
@@ -300,6 +327,26 @@ describe('App', () => {
 
     await user.click(screen.getByRole('button', { name: /^Undo: Merged 1 duplicate group/ }));
     expect(screen.getByRole('button', { name: /^Duplicates/ })).toHaveTextContent('2');
+  });
+
+  it('shows each group\'s confidence in the batch review and can untick the low ones', async () => {
+    const user = userEvent.setup();
+    render(<App now={NOW} />);
+    await user.upload(screen.getByLabelText('Choose a CSV file'), csvFile(TWO_PAIRS));
+    await user.click(await screen.findByRole('button', { name: /^Duplicates/ }));
+    await user.click(screen.getByRole('button', { name: 'Merge all likely (2)…' }));
+
+    const review = screen.getByRole('region', { name: 'Review likely merges' });
+    expect(review).toHaveTextContent('2 of 2 groups selected · 1 with values to check · 1 low confidence');
+    const ava = within(review).getByRole('checkbox', { name: 'Include R0001, R0002' }).closest('tr')!;
+    const liam = within(review).getByRole('checkbox', { name: 'Include R0003, R0004' }).closest('tr')!;
+    expect(ava).toHaveTextContent('low');
+    expect(ava).toHaveTextContent('(R0002, newest; 1 of 2 records)');
+    expect(liam).toHaveTextContent('high');
+
+    await user.click(within(review).getByRole('button', { name: 'Untick low-confidence groups' }));
+    expect(within(review).getByRole('checkbox', { name: 'Include R0001, R0002' })).not.toBeChecked();
+    expect(within(review).getByRole('checkbox', { name: 'Include R0003, R0004' })).toBeChecked();
   });
 
   it('cancels the batch review without changing anything', async () => {

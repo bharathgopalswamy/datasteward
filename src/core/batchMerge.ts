@@ -1,5 +1,6 @@
 import type { DuplicateGroup } from './duplicates';
-import { proposeMerge, sameValueKey, survivorId, type FieldChoice } from './merge';
+import { mergeConfidence, type MergeConfidence } from './confidence';
+import { NOT_CONFLICTS, proposeMerge, sameValueKey, survivorId, type FieldChoice } from './merge';
 import type { ContactField, ContactRecord } from './types';
 
 /** One group offered for "merge all likely", with the merge the survivorship rules propose. */
@@ -15,7 +16,9 @@ export interface BatchCandidate {
    * is the newest. These are the ones a reviewer should look at before
    * confirming, so the review list shows them.
    */
-  conflicts: { field: ContactField; kept: string; dropped: string[]; fromRecordId: string }[];
+  conflicts: { field: ContactField; kept: string; dropped: string[]; fromRecordId: string; agreeing: number; filled: number }[];
+  /** Field-level confidence of the proposed merge (see `mergeConfidence`). */
+  confidence: MergeConfidence;
 }
 
 export interface BatchPlan {
@@ -27,13 +30,6 @@ export interface BatchPlan {
    */
   needsIndividualReview: DuplicateGroup[];
 }
-
-/**
- * Fields where "take the newest" is the right answer by definition, so a
- * difference is not worth a reviewer's attention: the last-updated time, and
- * the source of the most recent inquiry.
- */
-export const NOT_CONFLICTS: ReadonlySet<ContactField> = new Set<ContactField>(['updatedAt', 'source']);
 
 /** True when the likely pairs alone connect every record in the group. */
 export function isLikelyConnected(group: DuplicateGroup): boolean {
@@ -75,12 +71,16 @@ export function planBatchMerge(groups: DuplicateGroup[], records: ContactRecord[
     if (members.some((r) => !r)) continue; // stale group; the next render recomputes it
     const rs = members as ContactRecord[];
     const choices = proposeMerge(rs);
+    const confidence = mergeConfidence(choices, rs);
+    const support = new Map(confidence.fields.map((f) => [f.field, f]));
     const conflicts = choices
       .filter((c) => c.rule === 'most recently updated' && !NOT_CONFLICTS.has(c.field))
       .map((c) => ({
         field: c.field,
         kept: c.value,
         fromRecordId: c.fromRecordId,
+        agreeing: support.get(c.field)!.agreeing,
+        filled: support.get(c.field)!.filled,
         // Another spelling of the kept value ("NOAH" for "Noah") is not a value lost.
         dropped: [
           ...new Set(rs.map((r) => r[c.field]).filter((v) => v.trim() && sameValueKey(c.field, v) !== sameValueKey(c.field, c.value))),
@@ -94,6 +94,7 @@ export function planBatchMerge(groups: DuplicateGroup[], records: ContactRecord[
       reasons: [...new Set(group.pairs.flatMap((p) => p.reasons))],
       choices,
       conflicts,
+      confidence,
     });
   }
   return { candidates, needsIndividualReview };

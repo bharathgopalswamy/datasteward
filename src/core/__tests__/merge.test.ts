@@ -197,7 +197,11 @@ describe('merging with the standard-format rule', () => {
     ];
     const pairs = findDuplicatePairs(records);
     const [candidate] = planBatchMerge(groupPairs(pairs), records).candidates;
-    expect(candidate.conflicts).toEqual([{ field: 'program', kept: 'NURSING', fromRecordId: 'R3', dropped: ['Computer Science'] }]);
+    expect(candidate.conflicts).toEqual([
+      { field: 'program', kept: 'NURSING', fromRecordId: 'R3', dropped: ['Computer Science'], agreeing: 2, filled: 3 },
+    ]);
+    // "Nursing" and "NURSING" are the same value, so 2 of the 3 records back it.
+    expect(candidate.confidence.overall).toBe('medium');
   });
 
   it('fixes the demo merges that used to keep NOAH, LEAH and OMAR', () => {

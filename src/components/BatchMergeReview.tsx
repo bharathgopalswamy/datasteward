@@ -17,6 +17,7 @@ export function BatchMergeReview({ plan, byId, onConfirm, onCancel }: Props) {
   const { candidates, needsIndividualReview } = plan;
   const [selected, setSelected] = useState<Set<string>>(() => new Set(candidates.map((c) => c.groupId)));
   const withConflicts = candidates.filter((c) => c.conflicts.length > 0);
+  const lowConfidence = candidates.filter((c) => c.confidence.overall === 'low');
   const records = candidates.filter((c) => selected.has(c.groupId)).reduce((n, c) => n + c.recordIds.length, 0);
 
   const toggle = (id: string) =>
@@ -39,8 +40,8 @@ export function BatchMergeReview({ plan, byId, onConfirm, onCancel }: Props) {
           <h3>Merge {candidates.length} likely groups</h3>
           <p className="muted">
             Each group is merged with the same rules as the merge editor. Where the records disagree, the newest value is kept; those
-            values are listed so you can check them. Untick any group you want to review on its own. The batch is one audit entry and
-            one undo step.
+            values are listed so you can check them, with how many records back the kept value. Low confidence means the newest
+            value won on its own. Untick any group you want to review on its own. The batch is one audit entry and one undo step.
           </p>
         </div>
       </div>
@@ -55,7 +56,8 @@ export function BatchMergeReview({ plan, byId, onConfirm, onCancel }: Props) {
 
       <div className="toolbar">
         <span>
-          <strong>{selected.size}</strong> of {candidates.length} groups selected · {withConflicts.length} with values to check
+          <strong>{selected.size}</strong> of {candidates.length} groups selected · {withConflicts.length} with values to check ·{' '}
+          {lowConfidence.length} low confidence
         </span>
         <button type="button" className="btn btn-small" onClick={() => setSelected(new Set(candidates.map((c) => c.groupId)))}>
           Select all
@@ -71,6 +73,14 @@ export function BatchMergeReview({ plan, byId, onConfirm, onCancel }: Props) {
         >
           Untick groups with values to check
         </button>
+        <button
+          type="button"
+          className="btn btn-small"
+          disabled={lowConfidence.length === 0}
+          onClick={() => setSelected((current) => new Set([...current].filter((id) => !lowConfidence.some((c) => c.groupId === id))))}
+        >
+          Untick low-confidence groups
+        </button>
       </div>
 
       <div className="table-wrap batch-list">
@@ -80,6 +90,7 @@ export function BatchMergeReview({ plan, byId, onConfirm, onCancel }: Props) {
               <th scope="col">Merge</th>
               <th scope="col">Records</th>
               <th scope="col">Match</th>
+              <th scope="col">Confidence</th>
               <th scope="col">Values to check</th>
             </tr>
           </thead>
@@ -104,18 +115,25 @@ export function BatchMergeReview({ plan, byId, onConfirm, onCancel }: Props) {
                   <span className="badge badge-likely">{Math.round(c.bestScore * 100)}%</span>
                 </td>
                 <td>
+                  <span className={`badge badge-plain conf-${c.confidence.overall}`}>{c.confidence.overall}</span>
+                </td>
+                <td>
                   {c.conflicts.length === 0 ? (
                     <span className="muted">None</span>
                   ) : (
                     <ul className="conflicts">
-                      {c.conflicts.map((k) => (
-                        <li key={k.field}>
-                          {FIELD_LABELS[k.field]}: keeps <span className="mono">{k.kept}</span>{' '}
-                          <span className="muted">
-                            ({k.fromRecordId}, newest), drops <span className="mono">{k.dropped.join(', ')}</span>
-                          </span>
-                        </li>
-                      ))}
+                      {c.conflicts.map((k) => {
+                        const hint = c.confidence.fields.find((f) => f.field === k.field)?.hint;
+                        return (
+                          <li key={k.field}>
+                            {FIELD_LABELS[k.field]}: keeps <span className="mono">{k.kept}</span>{' '}
+                            <span className="muted">
+                              ({k.fromRecordId}, newest; {k.agreeing} of {k.filled} records), drops <span className="mono">{k.dropped.join(', ')}</span>
+                            </span>
+                            {hint && <span className="block conf-hint small">{hint}</span>}
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </td>

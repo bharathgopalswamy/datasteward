@@ -25,6 +25,13 @@ export interface FieldChoice {
   standardFormat?: true;
 }
 
+/**
+ * Fields where "take the newest" is the right answer by definition, so a
+ * difference is not worth a reviewer's attention: the last-updated time, and
+ * the source of the most recent inquiry.
+ */
+export const NOT_CONFLICTS: ReadonlySet<ContactField> = new Set<ContactField>(['updatedAt', 'source']);
+
 const timestamp = (r: ContactRecord) => {
   const parsed = Date.parse(r.updatedAt);
   return Number.isNaN(parsed) ? 0 : parsed;
